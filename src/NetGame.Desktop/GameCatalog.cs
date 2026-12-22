@@ -26,5 +26,6 @@ public static class GameCatalog
         new("霓虹吃豆人", "Pac-Man", 5214, "pac"),
         new("霓虹跳跃者", "Jumper", 5215, "jumper"),
         new("霓虹华容道", "Puzzle", 5216, "puzzle"),
+        new("霓虹记忆翻牌", "Memory", 5217, "memory"),
     };
 }
