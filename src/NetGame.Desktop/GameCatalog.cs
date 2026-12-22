@@ -24,5 +24,6 @@ public static class GameCatalog
         new("霓虹乒乓", "Pong", 5212, "pong"),
         new("霓虹推箱子", "Sokoban", 5213, "sokoban"),
         new("霓虹吃豆人", "Pac-Man", 5214, "pac"),
+        new("霓虹跳跃者", "Jumper", 5215, "jumper"),
     };
 }

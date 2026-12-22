@@ -1,0 +1,320 @@
+@using NetGame.Jumper.Game
+@inject IJSRuntime JS
+@implements IAsyncDisposable
+
+<PageTitle>霓虹跳跃者 · C# 11 + WebAssembly</PageTitle>
+
+<main class="game">
+    <GameHeader Title="霓虹跳跃者" Stats="Stats" />
+
+    <section class="board">
+        <canvas class="board-canvas" @ref="_canvasRef"></canvas>
+
+        @if (_game.Status == GameStatus.Ready)
+        {
+            <GameOverlay Title="霓虹跳跃者" ButtonText="开始游戏" OnAction="StartGame">
+            一路向上跳 · 左右控制落点 · 橙色踏板踩一次就碎，蓝色踏板会移动 · 掉出画面就结束
+            </GameOverlay>
+        }
+        else if (_game.Status == GameStatus.Paused)
+        {
+            <GameOverlay Title="已暂停" ButtonText="继续游戏" OnAction="TogglePause">
+            当前分数 @_game.Score · 最高分 @_game.BestScore
+            </GameOverlay>
+        }
+        else if (_game.Status == GameStatus.Over)
+        {
+            <GameOverlay Title="掉下去了" IsOver="true" ButtonText="再来一局" OnAction="StartGame">
+            本局分数 <strong>@_game.Score</strong> · 最高分 <strong>@_game.BestScore</strong>
+                @if (_isNewRecord)
+                {
+                    <span class="record">刷新纪录！</span>
+                }
+            </GameOverlay>
+        }
+    </section>
+
+    <footer class="game-footer">
+        <p class="hint">← → / A D 左右移动 · P 暂停 · R 重开 · 手机按住屏幕左右两侧移动</p>
+        <div class="pad">
+            <button type="button" class="pad-key" @onclick="() => Nudge(-1)">← 左</button>
+            <button type="button" class="pad-key" @onclick="TogglePause">暂停</button>
+            <button type="button" class="pad-key" @onclick="() => Nudge(1)">右 →</button>
+        </div>
+    </footer>
+</main>
+
+@code {
+    private IReadOnlyList<StatItem> Stats => new StatItem[]
+    {
+        new StatItem("分数", _game.Score),
+        new StatItem("最高分", _game.BestScore)
+    };
+
+    private readonly JumperGame _game = new();
+
+    private ElementReference _canvasRef;
+    private IJSObjectReference? _module;
+    private DotNetObjectReference<JumperPage>? _selfReference;
+
+    private double _lastTimestamp;
+    private double _accumulator;
+    private bool _isNewRecord;
+    private bool _initialized;
+
+    private int _hudScore = -1;
+    private int _hudBest = -1;
+    private int _hudBounces = -1;
+    private GameStatus _hudStatus = (GameStatus)(-1);
+
+    protected override async Task OnAfterRenderAsync(bool firstRender)
+    {
+        if (!firstRender || _initialized)
+        {
+            return;
+        }
+
+        _initialized = true;
+        _selfReference = DotNetObjectReference.Create(this);
+
+        try
+        {
+            _module = await JS.InvokeAsync<IJSObjectReference>("import", "./js/jumper.js");
+
+            int storedBest = await _module.InvokeAsync<int>("loadBest");
+            _game.SetBestScore(storedBest);
+
+            await _module.InvokeVoidAsync("init", _canvasRef, _selfReference);
+        }
+        catch (JSException)
+        {
+            // 渲染脚本加载失败时保持界面可用。
+        }
+
+        SyncHud();
+    }
+
+    [JSInvokable]
+    public object OnFrame(double timestamp)
+    {
+        double delta = _lastTimestamp == 0 ? 0 : timestamp - _lastTimestamp;
+        _lastTimestamp = timestamp;
+
+        if (_game.Status == GameStatus.Running)
+        {
+            _accumulator += Math.Min(delta, 100);
+
+            int guard = 0;
+            while (_accumulator >= 16.6667 && _game.Status == GameStatus.Running && guard < 8)
+            {
+                _accumulator -= 16.6667;
+                _game.Update(JumperGame.StepSeconds);
+                guard++;
+            }
+        }
+        else
+        {
+            _accumulator = 0;
+        }
+
+        SyncHud();
+        return BuildFrame(timestamp);
+    }
+
+    [JSInvokable]
+    public void OnCommand(string command)
+    {
+        switch (command)
+        {
+            case "left":
+                Move(-1);
+                break;
+            case "right":
+                Move(1);
+                break;
+            case "stop":
+                _game.SetMoveInput(0);
+                break;
+            case "pause":
+                TogglePause();
+                break;
+            case "start":
+                StartGame();
+                break;
+            case "auto-pause":
+                if (_game.Status == GameStatus.Running)
+                {
+                    TogglePause();
+                }
+
+                break;
+        }
+    }
+
+    private void Move(int direction)
+    {
+        if (_game.Status == GameStatus.Ready || _game.Status == GameStatus.Over)
+        {
+            StartGame();
+        }
+
+        if (_game.Status != GameStatus.Running)
+        {
+            return;
+        }
+
+        _game.SetMoveInput(direction);
+    }
+
+    private void Nudge(int direction)
+    {
+        Move(direction);
+        _game.SetMoveInput(0);
+    }
+
+    private void StartGame()
+    {
+        _game.Start();
+        _isNewRecord = false;
+        _accumulator = 0;
+        _lastTimestamp = 0;
+        SyncHud();
+    }
+
+    private void TogglePause()
+    {
+        if (_game.Status == GameStatus.Ready || _game.Status == GameStatus.Over)
+        {
+            StartGame();
+            return;
+        }
+
+        _game.TogglePause();
+        _accumulator = 0;
+        SyncHud();
+    }
+
+    private object BuildFrame(double timestamp)
+    {
+        var platforms = new List<object>(_game.Platforms.Count);
+        foreach (Platform platform in _game.Platforms)
+        {
+            platforms.Add(new
+            {
+                x = Math.Round(platform.X, 1),
+                y = Math.Round(platform.Y, 1),
+                w = Math.Round(platform.Width, 1),
+                kind = (int)platform.Kind
+            });
+        }
+
+        return new
+        {
+            width = JumperGame.ViewWidth,
+            height = JumperGame.ViewHeight,
+            status = _game.Status.ToString().ToLowerInvariant(),
+            time = timestamp,
+            score = _game.Score,
+            cameraY = Math.Round(_game.CameraY, 1),
+            player = new
+            {
+                x = Math.Round(_game.PlayerX, 1),
+                y = Math.Round(_game.PlayerY, 1),
+                vx = Math.Round(_game.PlayerVX, 1),
+                vy = Math.Round(_game.PlayerVY, 1),
+                size = JumperGame.PlayerSize
+            },
+            platforms
+        };
+    }
+
+    private void SyncHud()
+    {
+        if (_hudScore == _game.Score && _hudBest == _game.BestScore
+            && _hudBounces == _game.Bounces && _hudStatus == _game.Status)
+        {
+            return;
+        }
+
+        if (_game.Bounces > _hudBounces && _hudBounces >= 0)
+        {
+            PlaySound("jump");
+        }
+
+        if (_game.Status == GameStatus.Over && _hudStatus != GameStatus.Over)
+        {
+            _isNewRecord = _game.Score > 0 && _game.Score >= _game.BestScore;
+            PlaySound("over");
+            _ = PersistBestAsync();
+        }
+
+        _hudScore = _game.Score;
+        _hudBest = _game.BestScore;
+        _hudBounces = _game.Bounces;
+        _hudStatus = _game.Status;
+
+        StateHasChanged();
+    }
+
+    private void PlaySound(string kind)
+    {
+        IJSObjectReference? module = _module;
+        if (module is null)
+        {
+            return;
+        }
+
+        _ = InvokeSoundAsync(module, kind);
+    }
+
+    private static async Task InvokeSoundAsync(IJSObjectReference module, string kind)
+    {
+        try
+        {
+            await module.InvokeVoidAsync("playSound", kind);
+        }
+        catch (JSDisconnectedException)
+        {
+            // 页面已卸载，忽略。
+        }
+    }
+
+    private async Task PersistBestAsync()
+    {
+        IJSObjectReference? module = _module;
+        if (module is null)
+        {
+            return;
+        }
+
+        try
+        {
+            await module.InvokeVoidAsync("saveBest", _game.BestScore);
+        }
+        catch (JSDisconnectedException)
+        {
+            // 页面已卸载，忽略。
+        }
+    }
+
+    public async ValueTask DisposeAsync()
+    {
+        IJSObjectReference? module = _module;
+        _module = null;
+
+        if (module is not null)
+        {
+            try
+            {
+                await module.InvokeVoidAsync("dispose");
+                await module.DisposeAsync();
+            }
+            catch (JSDisconnectedException)
+            {
+                // 页面已卸载，忽略。
+            }
+        }
+
+        _selfReference?.Dispose();
+    }
+}
