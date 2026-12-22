@@ -1,0 +1,366 @@
+@using NetGame.Sokoban.Game
+@inject IJSRuntime JS
+@implements IAsyncDisposable
+
+<PageTitle>霓虹推箱子 · C# 11 + WebAssembly</PageTitle>
+
+<main class="game">
+    <GameHeader Title="霓虹推箱子" Stats="Stats" />
+
+    <section class="board">
+        <canvas class="board-canvas" @ref="_canvasRef"></canvas>
+
+        @if (_game.Status == GameStatus.Ready)
+        {
+            <GameOverlay Title="霓虹推箱子" ButtonText="开始游戏" OnAction="StartGame">
+            把所有箱子推到发光的目标点上 · 只能推动、不能拉 · 推错了可以撤销
+            </GameOverlay>
+        }
+        else if (_game.Status == GameStatus.LevelSolved)
+        {
+            <GameOverlay Title="过关" ButtonText="下一关" OnAction="NextLevel">
+            第 @_game.LevelNumber 关用 <strong>@_game.Steps</strong> 步完成（推动 @_game.Pushes 次）
+                @if (_isNewRecord)
+                {
+                    <span class="record">本关新纪录！</span>
+                }
+            </GameOverlay>
+        }
+        else if (_game.Status == GameStatus.AllSolved)
+        {
+            <GameOverlay Title="全部通关" IsOver="true" ButtonText="从第一关重玩" OnAction="StartGame">
+            六关全部完成 · 回桌面挑下一款游戏吧
+            </GameOverlay>
+        }
+    </section>
+
+    <footer class="game-footer">
+        <p class="hint">方向键 / WASD 移动 · Z 撤销 · R 重开本关 · 手机可在棋盘上滑动</p>
+        <div class="pad">
+            <button type="button" class="pad-key" @onclick="() => Move(MoveDirection.Up)">↑</button>
+            <button type="button" class="pad-key" @onclick="() => Move(MoveDirection.Left)">←</button>
+            <button type="button" class="pad-key" @onclick="() => Move(MoveDirection.Down)">↓</button>
+            <button type="button" class="pad-key" @onclick="() => Move(MoveDirection.Right)">→</button>
+            <button type="button" class="pad-key" @onclick="Undo">撤销</button>
+            <button type="button" class="pad-key pad-restart" @onclick="RestartLevel">重开</button>
+        </div>
+    </footer>
+</main>
+
+@code {
+    private IReadOnlyList<StatItem> Stats => new StatItem[]
+    {
+        new StatItem("关卡", $"{_game.LevelNumber}/{_game.LevelCount}"),
+        new StatItem("步数", _game.Steps),
+        new StatItem("本关最佳", _game.BestSteps == 0 ? "—" : _game.BestSteps.ToString())
+    };
+
+    private readonly SokobanGame _game = new();
+
+    private ElementReference _canvasRef;
+    private IJSObjectReference? _module;
+    private DotNetObjectReference<SokobanPage>? _selfReference;
+
+    private bool _initialized;
+    private bool _isNewRecord;
+
+    private string _hudLevel = string.Empty;
+    private int _hudSteps = -1;
+    private int _hudBest = -1;
+    private GameStatus _hudStatus = (GameStatus)(-1);
+
+    protected override async Task OnAfterRenderAsync(bool firstRender)
+    {
+        if (!firstRender || _initialized)
+        {
+            return;
+        }
+
+        _initialized = true;
+        _selfReference = DotNetObjectReference.Create(this);
+
+        try
+        {
+            _module = await JS.InvokeAsync<IJSObjectReference>("import", "./js/sokoban.js");
+
+            int[] bests = await _module.InvokeAsync<int[]>("loadBests");
+            for (int i = 0; i < bests.Length && i < _game.LevelCount; i++)
+            {
+                _game.SetBestSteps(i, bests[i]);
+            }
+
+            await _module.InvokeVoidAsync("init", _canvasRef, _selfReference);
+        }
+        catch (JSException)
+        {
+            // 渲染脚本加载失败时保持界面可用。
+        }
+
+        await RenderAsync();
+        SyncHud();
+    }
+
+    [JSInvokable]
+    public void OnCommand(string command)
+    {
+        switch (command)
+        {
+            case "up":
+                Move(MoveDirection.Up);
+                return;
+            case "down":
+                Move(MoveDirection.Down);
+                return;
+            case "left":
+                Move(MoveDirection.Left);
+                return;
+            case "right":
+                Move(MoveDirection.Right);
+                return;
+            case "undo":
+                Undo();
+                return;
+            case "restart":
+                RestartLevel();
+                return;
+            case "next":
+                NextLevel();
+                return;
+            case "start":
+                StartGame();
+                return;
+        }
+    }
+
+    private void Move(MoveDirection direction)
+    {
+        if (_game.Status == GameStatus.Ready)
+        {
+            StartGame();
+            return;
+        }
+
+        if (_game.Status == GameStatus.LevelSolved || _game.Status == GameStatus.AllSolved)
+        {
+            return;
+        }
+
+        if (!_game.Move(direction))
+        {
+            return;
+        }
+
+        PlaySound(_game.Status == GameStatus.LevelSolved || _game.Status == GameStatus.AllSolved ? "solve" : "move");
+        AfterChange();
+    }
+
+    private void Undo()
+    {
+        if (!_game.Undo())
+        {
+            return;
+        }
+
+        PlaySound("undo");
+        AfterChange();
+    }
+
+    private void RestartLevel()
+    {
+        _game.Restart();
+        PlaySound("restart");
+        AfterChange();
+    }
+
+    private void NextLevel()
+    {
+        if (!_game.NextLevel())
+        {
+            return;
+        }
+
+        _isNewRecord = false;
+        PlaySound("level");
+        AfterChange();
+    }
+
+    private void StartGame()
+    {
+        _game.Start();
+        _isNewRecord = false;
+        PlaySound("level");
+        AfterChange();
+    }
+
+    private void AfterChange()
+    {
+        _ = RenderAsync();
+        SyncHud();
+    }
+
+    private async Task RenderAsync()
+    {
+        if (_module is null)
+        {
+            return;
+        }
+
+        try
+        {
+            await _module.InvokeVoidAsync("render", BuildState());
+        }
+        catch (JSDisconnectedException)
+        {
+            // 页面已卸载，忽略。
+        }
+    }
+
+    private object BuildState()
+    {
+        var walls = new List<int>();
+        var targets = new List<int>();
+        var boxes = new List<int>();
+
+        for (int y = 0; y < _game.Height; y++)
+        {
+            for (int x = 0; x < _game.Width; x++)
+            {
+                if (_game.IsWall(x, y))
+                {
+                    walls.Add(y * _game.Width + x);
+                }
+
+                if (_game.IsTarget(x, y))
+                {
+                    targets.Add(y * _game.Width + x);
+                }
+            }
+        }
+
+        foreach (Cell box in _game.Boxes)
+        {
+            boxes.Add(box.Y * _game.Width + box.X);
+        }
+
+        var onTarget = new List<int>();
+        foreach (Cell box in _game.Boxes)
+        {
+            if (_game.IsTarget(box.X, box.Y))
+            {
+                onTarget.Add(box.Y * _game.Width + box.X);
+            }
+        }
+
+        return new
+        {
+            width = _game.Width,
+            height = _game.Height,
+            level = _game.LevelNumber,
+            levelCount = _game.LevelCount,
+            steps = _game.Steps,
+            pushes = _game.Pushes,
+            best = _game.BestSteps,
+            status = _game.Status.ToString().ToLowerInvariant(),
+            player = _game.Player.Y * _game.Width + _game.Player.X,
+            walls,
+            targets,
+            boxes,
+            onTarget
+        };
+    }
+
+    private void SyncHud()
+    {
+        string levelKey = $"{_game.LevelNumber}/{_game.LevelCount}";
+        if (_hudLevel == levelKey
+            && _hudSteps == _game.Steps
+            && _hudBest == _game.BestSteps
+            && _hudStatus == _game.Status)
+        {
+            return;
+        }
+
+        bool justSolved = (_game.Status == GameStatus.LevelSolved || _game.Status == GameStatus.AllSolved)
+            && _hudStatus == GameStatus.Running;
+        if (justSolved)
+        {
+            _isNewRecord = _game.Steps > 0 && _game.Steps == _game.BestSteps;
+            _ = PersistBestsAsync();
+        }
+
+        _hudLevel = levelKey;
+        _hudSteps = _game.Steps;
+        _hudBest = _game.BestSteps;
+        _hudStatus = _game.Status;
+
+        StateHasChanged();
+    }
+
+    private void PlaySound(string kind)
+    {
+        IJSObjectReference? module = _module;
+        if (module is null)
+        {
+            return;
+        }
+
+        _ = InvokeSoundAsync(module, kind);
+    }
+
+    private static async Task InvokeSoundAsync(IJSObjectReference module, string kind)
+    {
+        try
+        {
+            await module.InvokeVoidAsync("playSound", kind);
+        }
+        catch (JSDisconnectedException)
+        {
+            // 页面已卸载，忽略。
+        }
+    }
+
+    private async Task PersistBestsAsync()
+    {
+        IJSObjectReference? module = _module;
+        if (module is null)
+        {
+            return;
+        }
+
+        var bests = new int[_game.LevelCount];
+        for (int i = 0; i < bests.Length; i++)
+        {
+            bests[i] = _game.GetBestSteps(i);
+        }
+
+        try
+        {
+            await module.InvokeVoidAsync("saveBests", bests);
+        }
+        catch (JSDisconnectedException)
+        {
+            // 页面已卸载，忽略。
+        }
+    }
+
+    public async ValueTask DisposeAsync()
+    {
+        IJSObjectReference? module = _module;
+        _module = null;
+
+        if (module is not null)
+        {
+            try
+            {
+                await module.InvokeVoidAsync("dispose");
+                await module.DisposeAsync();
+            }
+            catch (JSDisconnectedException)
+            {
+                // 页面已卸载，忽略。
+            }
+        }
+
+        _selfReference?.Dispose();
+    }
+}

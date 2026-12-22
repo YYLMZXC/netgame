@@ -22,5 +22,6 @@ public static class GameCatalog
         new("霓虹像素鸟", "Flappy", 5210, "flappy"),
         new("像素坦克大战", "Tank", 5211, "tank"),
         new("霓虹乒乓", "Pong", 5212, "pong"),
+        new("霓虹推箱子", "Sokoban", 5213, "sokoban"),
     };
 }
