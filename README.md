@@ -1,6 +1,6 @@
 # 霓虹游戏桌面 · C# 11 + WebAssembly
 
-七个**互相独立**的 Blazor WebAssembly 应用：一个仿手机桌面的启动器，加上六款各自可单独运行、单独部署的游戏。
+八个**互相独立**的 Blazor WebAssembly 应用：一个仿手机桌面的启动器，加上七款各自可单独运行、单独部署的游戏。
 
 | 项目 | 开发端口 | 作用 |
 | --- | --- | --- |
@@ -11,19 +11,20 @@
 | `src/NetGame.Breakout` | 5205 | 霓虹打砖块（自带规则引擎、渲染脚本、样式） |
 | `src/NetGame.Minesweeper` | 5206 | 霓虹扫雷（自带规则引擎、渲染脚本、样式） |
 | `src/NetGame.Slicer` | 5207 | 霓虹切水果（自带规则引擎、渲染脚本、样式） |
+| `src/NetGame.Bubble` | 5208 | 霓虹泡泡龙（自带规则引擎、渲染脚本、样式） |
 
-所有游戏规则都用 **C# 11** 编写并编译成 WebAssembly 在浏览器里跑，画面通过 Blazor JS 互操作绘制到 Canvas。六个引擎都不引用任何浏览器 API，可以脱离 WASM 在普通 .NET 里运行与测试。
+所有游戏规则都用 **C# 11** 编写并编译成 WebAssembly 在浏览器里跑，画面通过 Blazor JS 互操作绘制到 Canvas。七个引擎都不引用任何浏览器 API，可以脱离 WASM 在普通 .NET 里运行与测试。
 
 ## 解耦说明
 
-- **互不引用**：七个项目各自拥有 `csproj`、`Program.cs`、`index.html`、`wwwroot`，解决方案里的七个条目互相之间没有任何 ProjectReference。
+- **互不引用**：八个项目各自拥有 `csproj`、`Program.cs`、`index.html`、`wwwroot`，解决方案里的八个条目互相之间没有任何 ProjectReference。
 - **规则内聚**：每个游戏的引擎放在自己的 `Game/` 目录里，零浏览器依赖；删掉任意一个游戏项目不影响其余项目。
 - **桌面只做导航**：图标清单写在 `Home.razor` 的图标网格里（名称、标签、图标、跳转地址），换端口或换部署域名只改这一处。
 - **不共享代码**：主题 CSS、渲染脚本、页面组件都各自一份。这是刻意选择——用少量重复换取真正可以单独发布的项目。
 
 ## 快速开始
 
-七个终端分别启动（也可用 `.run/` 里的七个运行配置，JetBrains 系 IDE 会直接列出来）：
+八个终端分别启动（也可用 `.run/` 里的八个运行配置，JetBrains 系 IDE 会直接列出来）：
 
 ```powershell
 dotnet run --project src/NetGame.Desktop   # http://localhost:5200
@@ -33,6 +34,7 @@ dotnet run --project src/NetGame.Game2048  # http://localhost:5203
 dotnet run --project src/NetGame.Breakout  # http://localhost:5205
 dotnet run --project src/NetGame.Minesweeper # http://localhost:5206
 dotnet run --project src/NetGame.Slicer      # http://localhost:5207
+dotnet run --project src/NetGame.Bubble      # http://localhost:5208
 ```
 
 单独只想玩某一款时，直接开对应端口即可，不依赖桌面应用。
@@ -116,12 +118,24 @@ dotnet build net-game.slnx
 | `P` / `Esc` | 暂停 / 继续 |
 | `Enter` / `R` | 开始或重新开始 |
 
-六款游戏都有屏幕按钮，手机可直接玩；最高分与最佳成绩各自保存在浏览器 `localStorage`。
+### 霓虹泡泡龙（5208）
+
+384×512 的六边形网格，泡泡沿瞄准角飞行、撞墙反弹，黏住后同色三连爆破，悬空泡泡整片掉落；连续 8 发没爆破会压下一排，泡泡触底结束，清空全部泡泡进入下一关。
+
+| 输入 | 行为 |
+| --- | --- |
+| 移动鼠标 / 手指 | 瞄准 |
+| 点击 / 空格 | 发射 |
+| `← →` / `A D` | 微调角度 |
+| `P` / `Esc` | 暂停 / 继续 |
+| `Enter` / `R` | 开始或重新开始 |
+
+八款游戏都有屏幕按钮，手机可直接玩；最高分与最佳成绩各自保存在浏览器 `localStorage`。
 
 ## 目录结构
 
 ```
-net-game.slnx                     # 七个项目组成的解决方案
+net-game.slnx                     # 八个项目组成的解决方案
 .run/
 ├── Desktop-Run.run.xml           # 运行桌面
 ├── Snake-Run.run.xml             # 运行贪吃蛇
@@ -130,6 +144,7 @@ net-game.slnx                     # 七个项目组成的解决方案
 ├── Breakout-Run.run.xml          # 运行打砖块
 ├── Minesweeper-Run.run.xml       # 运行扫雷
 ├── Slicer-Run.run.xml            # 运行切水果
+├── Bubble-Run.run.xml            # 运行泡泡龙
 └── SnakeWasm-Build.run.xml       # 编译整个解决方案
 src/
 ├── NetGame.Desktop/              # 桌面启动器
@@ -166,17 +181,23 @@ src/
     │   └── MinesweeperGame.cs    # 布雷、首点安全、连锁展开、插旗、计时
     ├── Pages/MinesweeperPage.razor(.css)  # 页面、HUD、覆盖层、难度切换
     └── wwwroot/js/minesweeper.js # 绘制、点击/长按、存档、音效
-└── NetGame.Slicer/               # 切水果应用
+├── NetGame.Slicer/               # 切水果应用
     ├── Game/                     # 纯 C# 规则引擎
     │   ├── SlicerTypes.cs        # GameStatus / FruitKind / Fruit / FruitHalf / Spark
     │   └── SlicerGame.cs         # 抛水果、重力、线段判定、连击、漏果与炸弹
     ├── Pages/SlicerPage.razor(.css)  # 页面、HUD、覆盖层、暂停/重开
     └── wwwroot/js/slicer.js      # 绘制、刀轨、挥砍输入、存档、音效
+└── NetGame.Bubble/               # 泡泡龙应用
+    ├── Game/                     # 纯 C# 规则引擎
+    │   ├── BubbleTypes.cs        # GameStatus / Projectile / Spark
+    │   └── BubbleGame.cs         # 六边形网格、飞行反弹、黏附、爆破与压行
+    ├── Pages/BubblePage.razor(.css)  # 页面、HUD、覆盖层、暂停/重开
+    └── wwwroot/js/bubble.js      # 绘制、瞄准线、输入、存档、音效
 ```
 
 ## 架构要点
 
-1. **规则与渲染分离**：`SnakeGame` / `TetrisGame` / `Game2048` / `BreakoutGame` / `MinesweeperGame` / `SlicerGame` 只暴露状态与命令（`Start`、`Step`、`MoveLeft`、`Rotate`、`Move`、`Launch`、`Reveal`、`Slice`、`TogglePause` 等），不引用 JS、DOM 或 Blazor。
+1. **规则与渲染分离**：`SnakeGame` / `TetrisGame` / `Game2048` / `BreakoutGame` / `MinesweeperGame` / `SlicerGame` / `BubbleGame` 只暴露状态与命令（`Start`、`Step`、`MoveLeft`、`Rotate`、`Move`、`Launch`、`Reveal`、`Slice`、`Shoot`、`TogglePause` 等），不引用 JS、DOM 或 Blazor。
 2. **单次互操作往返**：动作类游戏每帧给 JS 一份渲染数据，JS 调用 `OnFrame(timestamp)` 后直接用返回值绘制，避免每帧多次跨语言调用；方块坠落还复用同一帧数据画 NEXT 预览。数字合并没有计时循环，只在开局与每次滑动时往返一次。
 3. **固定步长累加器**：贪吃蛇、方块坠落、打砖块以固定步长累加真实时间，单帧最多补偿 100~250ms，掉帧或切回页面时不会瞬移。
 4. **输入与 UI 节流**：键盘/触摸在 JS 侧采集后转成命令字符串或按键位掩码交给 C#；HUD 只在分数、最高分、等级/生命、状态变化时 `StateHasChanged`，其余帧只画 Canvas。
@@ -185,12 +206,14 @@ src/
 7. **打砖块不穿模**：球按速度拆成不超过 4px 的小步推进，砖块碰撞取最小穿透轴反弹；挡板命中点决定反弹角度，球速随关卡与接球次数递增并设上限。
 8. **扫雷首点安全**：布雷推迟到第一次揭开，并排除点开格周围 3×3；空格用显式栈做八方向连锁展开，踩雷后统一标记爆炸雷、其余雷与插错的旗。
 9. **切水果按线段判定**：JS 只把每一小段挥砍轨迹交给 C#，引擎用点到线段的距离与水果半径比较，一刀扫过多个水果时按个数追加连击分；炸弹不产生半果、漏掉也不扣命。
-10. **生命周期管理**：`DotNetObjectReference`、`ResizeObserver`、键盘/指针监听在 `DisposeAsync` 与 JS `dispose()` 中成对释放；页面隐藏时自动暂停。
-11. **单页应用不带路由**：每个应用只有一个组件，`App.razor` 直接渲染页面组件，宿主 `index.html` 开启 SPA fallback 保证根路径可用。
+10. **泡泡龙的六边形网格**：奇数行右移半个泡泡，邻接关系按行奇偶两组偏移计算；黏附时先按落点取格，被占用则在全部空格里挑离落点最近的合法格，保证贴着已有泡泡或顶行。
+11. **泡泡龙的连锁结算**：同色连通块 ≥3 消掉并计分，随后从顶行做一次连通性搜索，未被连到的泡泡整片掉落并追加分数；连续 8 发没爆破时整体下移一行并从顶部补一行。
+12. **生命周期管理**：`DotNetObjectReference`、`ResizeObserver`、键盘/指针监听在 `DisposeAsync` 与 JS `dispose()` 中成对释放；页面隐藏时自动暂停。
+13. **单页应用不带路由**：每个应用只有一个组件，`App.razor` 直接渲染页面组件，宿主 `index.html` 开启 SPA fallback 保证根路径可用。
 
 ## 构建与发布
 
-七个应用独立发布，产出各自的静态站点：
+八个应用独立发布，产出各自的静态站点：
 
 ```powershell
 dotnet publish src/NetGame.Desktop -c Release -o publish/desktop
@@ -200,12 +223,13 @@ dotnet publish src/NetGame.Game2048 -c Release -o publish/game2048
 dotnet publish src/NetGame.Breakout -c Release -o publish/breakout
 dotnet publish src/NetGame.Minesweeper -c Release -o publish/minesweeper
 dotnet publish src/NetGame.Slicer  -c Release -o publish/slicer
+dotnet publish src/NetGame.Bubble  -c Release -o publish/bubble
 ```
 
 每个 `publish/*/wwwroot` 都可以单独部署到任意静态托管；部署到不同域名时，记得同步修改 `Home.razor` 里的跳转地址与各游戏页的「← 桌面」链接。若需要更快的启动速度，可安装 `wasm-tools` workload 后加 `-p RunAOTCompilation=true`。
 
 ## 已验证内容
 
-- **规则层**（临时校验工程，直接引用引擎源码）：贪吃蛇 27 项断言 + 方块坠落 37 项断言 + 数字合并 30 项断言 + 打砖块 31 项断言 + 扫雷 29 项断言 + 切水果 27 项断言全部通过。切水果覆盖抛水果、线段切中与远离不切、连击加分、漏果扣命与漏光结束、炸弹立即结束且不产生半果、漏掉炸弹不扣命、暂停、结束态拒绝挥砍与最高分保护等。
-- **构建**：`dotnet build net-game.slnx` 0 警告 0 错误，七个应用均产出 `bin/Debug/net11.0/wwwroot`。
-- **浏览器实测**：桌面（5200）图标分别跳到 5201/5202/5203/5205/5206/5207，游戏页「← 桌面」可返回；贪吃蛇、方块坠落、数字合并、打砖块的对局与操作正常；扫雷开局浮层、9×9 棋盘渲染、点击展开数字与计时、右键插旗、切中级后 16×16/40 雷；切水果开局浮层、水果从底部抛起、拖拽挥砍使得分与已切数增长，控制台均无报错。
+- **规则层**（临时校验工程，直接引用引擎源码）：贪吃蛇 27 + 方块坠落 37 + 数字合并 30 + 打砖块 31 + 扫雷 29 + 切水果 27 + 泡泡龙 29 项断言全部通过。泡泡龙覆盖开局铺阵、瞄准角度夹取、发射与黏附、同色四连爆破与过关、未成三连的计数、悬空掉落、压行与触底判负、暂停与最高分保护等。
+- **构建**：`dotnet build net-game.slnx` 0 警告 0 错误，八个应用均产出 `bin/Debug/net11.0/wwwroot`。
+- **浏览器实测**：桌面（5200）图标分别跳到 5201/5202/5203/5205/5206/5207/5208，游戏页「← 桌面」可返回；贪吃蛇、方块坠落、数字合并、打砖块的对局与操作正常；扫雷开局浮层、9×9 棋盘、点击展开与计时、右键插旗、切中级；切水果水果抛起与挥砍计分；泡泡龙开局浮层、六边形泡泡墙、瞄准虚线、发射黏附与得分增长，控制台均无报错。
