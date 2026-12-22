@@ -1,0 +1,25 @@
+<div class="overlay @(IsOver ? "is-over" : "")">
+    <p class="overlay-title">@Title</p>
+    <p class="overlay-text">@ChildContent</p>
+    @if (!string.IsNullOrEmpty(ButtonText))
+    {
+        <button type="button" class="action" @onclick="OnAction">@ButtonText</button>
+    }
+</div>
+
+@code {
+    [Parameter, EditorRequired]
+    public string Title { get; set; } = string.Empty;
+
+    [Parameter]
+    public RenderFragment? ChildContent { get; set; }
+
+    [Parameter]
+    public bool IsOver { get; set; }
+
+    [Parameter]
+    public string? ButtonText { get; set; }
+
+    [Parameter]
+    public EventCallback OnAction { get; set; }
+}

@@ -5,61 +5,33 @@
 <PageTitle>霓虹泡泡龙 · C# 11 + WebAssembly</PageTitle>
 
 <main class="game">
-    <header class="topbar">
-        <a class="topbar-back" href="http://localhost:5200/">← 桌面</a>
-        <h1>霓虹泡泡龙</h1>
-        <div class="stats">
-            <div class="stat">
-                <span class="stat-label">得分</span>
-                <span class="stat-value">@_game.Score</span>
-            </div>
-            <div class="stat">
-                <span class="stat-label">最高分</span>
-                <span class="stat-value">@_game.BestScore</span>
-            </div>
-            <div class="stat">
-                <span class="stat-label">关卡</span>
-                <span class="stat-value">@_game.Level</span>
-            </div>
-            <div class="stat">
-                <span class="stat-label">下压</span>
-                <span class="stat-value">@_game.ShotsLeft</span>
-            </div>
-        </div>
-    </header>
+    <GameHeader Title="霓虹泡泡龙" Stats="Stats" />
 
     <section class="board">
         <canvas class="board-canvas" @ref="_canvasRef"></canvas>
 
         @if (_game.Status == GameStatus.Ready)
         {
-            <div class="overlay">
-                <p class="overlay-title">霓虹泡泡龙</p>
-                <p class="overlay-text">移动鼠标 / 手指瞄准 · 点击发射 · 三个同色连成一片即爆 · 悬空泡泡会掉落 · 连续 @BubbleGame.PushThreshold 发没爆破会压下一排</p>
-                <button type="button" class="action" @onclick="StartNewGame">开始游戏</button>
-            </div>
+            <GameOverlay Title="霓虹泡泡龙" ButtonText="开始游戏" OnAction="StartNewGame">
+            移动鼠标 / 手指瞄准 · 点击发射 · 三个同色连成一片即爆 · 悬空泡泡会掉落 · 连续 @BubbleGame.PushThreshold 发没爆破会压下一排
+            </GameOverlay>
         }
         else if (_game.Status == GameStatus.Paused)
         {
-            <div class="overlay">
-                <p class="overlay-title">已暂停</p>
-                <p class="overlay-text">当前得分 @_game.Score · 第 @_game.Level 关</p>
-                <button type="button" class="action" @onclick="TogglePause">继续游戏</button>
-            </div>
+            <GameOverlay Title="已暂停" ButtonText="继续游戏" OnAction="TogglePause">
+            当前得分 @_game.Score · 第 @_game.Level 关
+            </GameOverlay>
         }
         else if (_game.Status == GameStatus.Over)
         {
-            <div class="overlay is-over">
-                <p class="overlay-title">泡泡触底了</p>
-                <p class="overlay-text">
+            <GameOverlay Title="泡泡触底了" IsOver="true" ButtonText="再来一局" OnAction="StartNewGame">
+            
                     本局得分 <strong>@_game.Score</strong> · 最高分 <strong>@_game.BestScore</strong> · 到达第 <strong>@_game.Level</strong> 关
                     @if (_isNewRecord)
                     {
                         <span class="record">刷新纪录！</span>
                     }
-                </p>
-                <button type="button" class="action" @onclick="StartNewGame">再来一局</button>
-            </div>
+            </GameOverlay>
         }
     </section>
 
@@ -73,6 +45,14 @@
 </main>
 
 @code {
+    private IReadOnlyList<StatItem> Stats => new StatItem[]
+    {
+        new StatItem("得分", _game.Score),
+        new StatItem("最高分", _game.BestScore),
+        new StatItem("关卡", _game.Level),
+        new StatItem("下压", _game.ShotsLeft)
+    };
+
     private readonly BubbleGame _game = new();
     private readonly List<double> _bubbleBuffer = new();
     private readonly List<double> _sparkBuffer = new();

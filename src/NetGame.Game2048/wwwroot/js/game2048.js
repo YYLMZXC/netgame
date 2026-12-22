@@ -1,3 +1,6 @@
+// 存档读写统一交给 NetGame.Shared 的公共工具。
+import { loadNumber, saveNumber } from '/_content/NetGame.Shared/js/common.js';
+
 // 数字合并（2048）的渲染与输入层：画面绘制在 Canvas 上，规则全在 C# (Game2048) 里。
 // 没有计时循环，只在开局、每次滑动、改尺寸时重绘。
 
@@ -78,20 +81,11 @@ export function dispose() {
 }
 
 export function loadHighScore() {
-    try {
-        const value = Number.parseInt(window.localStorage.getItem('game2048.highScore') ?? '0', 10);
-        return Number.isFinite(value) && value > 0 ? value : 0;
-    } catch {
-        return 0;
-    }
+    return loadNumber('game2048.highScore');
 }
 
 export function saveHighScore(value) {
-    try {
-        window.localStorage.setItem('game2048.highScore', String(value));
-    } catch {
-        // 隐私模式下不可用，忽略。
-    }
+    saveNumber('game2048.highScore', value);
 }
 
 export function render(state) {

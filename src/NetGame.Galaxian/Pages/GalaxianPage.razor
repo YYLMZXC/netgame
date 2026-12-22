@@ -5,61 +5,33 @@
 <PageTitle>霓虹小蜜蜂 · C# 11 + WebAssembly</PageTitle>
 
 <main class="game">
-    <header class="topbar">
-        <a class="topbar-back" href="http://localhost:5200/">← 桌面</a>
-        <h1>霓虹小蜜蜂</h1>
-        <div class="stats">
-            <div class="stat">
-                <span class="stat-label">得分</span>
-                <span class="stat-value">@_game.Score</span>
-            </div>
-            <div class="stat">
-                <span class="stat-label">最高分</span>
-                <span class="stat-value">@_game.BestScore</span>
-            </div>
-            <div class="stat">
-                <span class="stat-label">生命</span>
-                <span class="stat-value">@_game.Lives</span>
-            </div>
-            <div class="stat">
-                <span class="stat-label">波次</span>
-                <span class="stat-value">@_game.Level</span>
-            </div>
-        </div>
-    </header>
+    <GameHeader Title="霓虹小蜜蜂" Stats="Stats" />
 
     <section class="board">
         <canvas class="board-canvas" @ref="_canvasRef"></canvas>
 
         @if (_game.Status == GameStatus.Ready)
         {
-            <div class="overlay">
-                <p class="overlay-title">霓虹小蜜蜂</p>
-                <p class="overlay-text">← → / A D 移动 · 空格 / 按住开火 · 躲开俯冲的蜜蜂与子弹 · 清空一波进入下一波</p>
-                <button type="button" class="action" @onclick="StartNewGame">开始游戏</button>
-            </div>
+            <GameOverlay Title="霓虹小蜜蜂" ButtonText="开始游戏" OnAction="StartNewGame">
+            ← → / A D 移动 · 空格 / 按住开火 · 躲开俯冲的蜜蜂与子弹 · 清空一波进入下一波
+            </GameOverlay>
         }
         else if (_game.Status == GameStatus.Paused)
         {
-            <div class="overlay">
-                <p class="overlay-title">已暂停</p>
-                <p class="overlay-text">当前得分 @_game.Score · 第 @_game.Level 波 · 生命 @_game.Lives</p>
-                <button type="button" class="action" @onclick="TogglePause">继续游戏</button>
-            </div>
+            <GameOverlay Title="已暂停" ButtonText="继续游戏" OnAction="TogglePause">
+            当前得分 @_game.Score · 第 @_game.Level 波 · 生命 @_game.Lives
+            </GameOverlay>
         }
         else if (_game.Status == GameStatus.Over)
         {
-            <div class="overlay is-over">
-                <p class="overlay-title">战机被击落</p>
-                <p class="overlay-text">
+            <GameOverlay Title="战机被击落" IsOver="true" ButtonText="再来一局" OnAction="StartNewGame">
+            
                     本局得分 <strong>@_game.Score</strong> · 最高分 <strong>@_game.BestScore</strong> · 到达第 <strong>@_game.Level</strong> 波
                     @if (_isNewRecord)
                     {
                         <span class="record">刷新纪录！</span>
                     }
-                </p>
-                <button type="button" class="action" @onclick="StartNewGame">再来一局</button>
-            </div>
+            </GameOverlay>
         }
     </section>
 
@@ -75,6 +47,14 @@
 </main>
 
 @code {
+    private IReadOnlyList<StatItem> Stats => new StatItem[]
+    {
+        new StatItem("得分", _game.Score),
+        new StatItem("最高分", _game.BestScore),
+        new StatItem("生命", _game.Lives),
+        new StatItem("波次", _game.Level)
+    };
+
     private readonly GalaxianGame _game = new();
     private readonly List<double> _enemyBuffer = new();
     private readonly List<double> _bulletBuffer = new();

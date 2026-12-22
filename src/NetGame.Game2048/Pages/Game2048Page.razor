@@ -5,71 +5,40 @@
 <PageTitle>数字合并 · C# 11 + WebAssembly</PageTitle>
 
 <main class="game">
-    <header class="topbar">
-        <a class="topbar-back" href="http://localhost:5200/">← 桌面</a>
-        <h1>数字合并</h1>
-        <div class="stats">
-            <div class="stat">
-                <span class="stat-label">得分</span>
-                <span class="stat-value">@_game.Score</span>
-            </div>
-            <div class="stat">
-                <span class="stat-label">最高分</span>
-                <span class="stat-value">@_game.HighScore</span>
-            </div>
-            <div class="stat">
-                <span class="stat-label">最大方块</span>
-                <span class="stat-value">@(_game.BestTile == 0 ? "—" : _game.BestTile.ToString())</span>
-            </div>
-            <div class="stat">
-                <span class="stat-label">步数</span>
-                <span class="stat-value">@_game.Moves</span>
-            </div>
-        </div>
-    </header>
+    <GameHeader Title="数字合并" Stats="Stats" />
 
     <section class="board">
         <canvas class="board-canvas" @ref="_canvasRef"></canvas>
 
         @if (_game.Status == GameStatus.Ready)
         {
-            <div class="overlay">
-                <p class="overlay-title">数字合并</p>
-                <p class="overlay-text">← → ↑ ↓ / WASD 滑动棋盘 · 相同数字相撞会翻倍 · 合成 2048 即达成</p>
-                <button type="button" class="action" @onclick="StartNewGame">开始游戏</button>
-            </div>
+            <GameOverlay Title="数字合并" ButtonText="开始游戏" OnAction="StartNewGame">
+            ← → ↑ ↓ / WASD 滑动棋盘 · 相同数字相撞会翻倍 · 合成 2048 即达成
+            </GameOverlay>
         }
         else if (_game.ShowWin)
         {
-            <div class="overlay">
-                <p class="overlay-title">达成 2048</p>
-                <p class="overlay-text">
+            <GameOverlay Title="达成 2048" ButtonText="继续挑战" OnAction="ContinueAfterWin">
+            
                     本局得分 <strong>@_game.Score</strong> · 共 <strong>@_game.Moves</strong> 步
-                </p>
-                <button type="button" class="action" @onclick="ContinueAfterWin">继续挑战</button>
-            </div>
+            </GameOverlay>
         }
         else if (_game.Status == GameStatus.Paused)
         {
-            <div class="overlay">
-                <p class="overlay-title">已暂停</p>
-                <p class="overlay-text">当前得分 @_game.Score · 最大方块 @_game.BestTile</p>
-                <button type="button" class="action" @onclick="ContinueGame">继续游戏</button>
-            </div>
+            <GameOverlay Title="已暂停" ButtonText="继续游戏" OnAction="ContinueGame">
+            当前得分 @_game.Score · 最大方块 @_game.BestTile
+            </GameOverlay>
         }
         else if (_game.Status == GameStatus.Over)
         {
-            <div class="overlay is-over">
-                <p class="overlay-title">无法再合并</p>
-                <p class="overlay-text">
+            <GameOverlay Title="无法再合并" IsOver="true" ButtonText="再来一局" OnAction="StartNewGame">
+            
                     本局得分 <strong>@_game.Score</strong> · 最高分 <strong>@_game.HighScore</strong> · 最大方块 <strong>@_game.BestTile</strong>
                     @if (_isNewRecord)
                     {
                         <span class="record">刷新纪录！</span>
                     }
-                </p>
-                <button type="button" class="action" @onclick="StartNewGame">再来一局</button>
-            </div>
+            </GameOverlay>
         }
     </section>
 
@@ -86,6 +55,14 @@
 </main>
 
 @code {
+    private IReadOnlyList<StatItem> Stats => new StatItem[]
+    {
+        new StatItem("得分", _game.Score),
+        new StatItem("最高分", _game.HighScore),
+        new StatItem("最大方块", (_game.BestTile == 0 ? "—" : _game.BestTile.ToString())),
+        new StatItem("步数", _game.Moves)
+    };
+
     private readonly Game2048 _game = new();
     private readonly List<int> _cellBuffer = new();
 

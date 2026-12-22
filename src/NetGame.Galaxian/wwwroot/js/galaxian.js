@@ -1,3 +1,6 @@
+// 存档读写统一交给 NetGame.Shared 的公共工具。
+import { loadNumber, saveNumber } from '/_content/NetGame.Shared/js/common.js';
+
 // 霓虹小蜜蜂的渲染与输入层：编队、俯冲、子弹与碰撞判定都在 C# (GalaxianGame)，
 // 这里负责星空背景、蜜蜂/战机绘制、输入采集与音效。
 
@@ -72,20 +75,11 @@ export function dispose() {
 }
 
 export function loadBest() {
-    try {
-        const value = Number.parseInt(window.localStorage.getItem('galaxian.best') ?? '0', 10);
-        return Number.isFinite(value) && value > 0 ? value : 0;
-    } catch {
-        return 0;
-    }
+    return loadNumber('galaxian.best');
 }
 
 export function saveBest(value) {
-    try {
-        window.localStorage.setItem('galaxian.best', String(value));
-    } catch {
-        // 隐私模式下不可用，忽略。
-    }
+    saveNumber('galaxian.best', value);
 }
 
 export function playSound(kind) {

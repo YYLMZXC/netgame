@@ -1,3 +1,6 @@
+// 存档读写统一交给 NetGame.Shared 的公共工具。
+import { loadNumber, saveNumber } from '/_content/NetGame.Shared/js/common.js';
+
 // 俄罗斯方块的渲染与输入层：画面绘制在 Canvas 上，规则全在 C# (TetrisGame) 里。
 // 一次互操作往返同时绘制棋盘与「下一个方块」预览。
 
@@ -91,20 +94,11 @@ export function dispose() {
 }
 
 export function loadHighScore() {
-    try {
-        const value = Number.parseInt(window.localStorage.getItem('tetris.highScore') ?? '0', 10);
-        return Number.isFinite(value) && value > 0 ? value : 0;
-    } catch {
-        return 0;
-    }
+    return loadNumber('tetris.highScore');
 }
 
 export function saveHighScore(value) {
-    try {
-        window.localStorage.setItem('tetris.highScore', String(value));
-    } catch {
-        // 隐私模式下不可用，忽略。
-    }
+    saveNumber('tetris.highScore', value);
 }
 
 export function playSound(kind) {

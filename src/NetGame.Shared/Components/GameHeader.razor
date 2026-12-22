@@ -1,0 +1,26 @@
+@using NetGame.Shared.Models
+
+<header class="topbar">
+    <a class="topbar-back" href="@BackHref">← 桌面</a>
+    <h1>@Title</h1>
+    <div class="stats">
+        @foreach (StatItem stat in Stats)
+        {
+            <div class="stat">
+                <span class="stat-label">@stat.Label</span>
+                <span class="stat-value">@stat.Value</span>
+            </div>
+        }
+    </div>
+</header>
+
+@code {
+    [Parameter, EditorRequired]
+    public string Title { get; set; } = string.Empty;
+
+    [Parameter]
+    public string BackHref { get; set; } = "http://localhost:5200/";
+
+    [Parameter]
+    public IReadOnlyList<StatItem> Stats { get; set; } = Array.Empty<StatItem>();
+}

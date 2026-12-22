@@ -1,0 +1,25 @@
+namespace NetGame.Desktop;
+
+/// <summary>桌面上的一个游戏入口，新增游戏只需在这里加一行。</summary>
+public sealed record GameApp(string Name, string Tag, int Port, string IconKey)
+{
+    public string Url => $"http://localhost:{Port}/";
+}
+
+/// <summary>桌面图标清单。</summary>
+public static class GameCatalog
+{
+    public static IReadOnlyList<GameApp> Apps { get; } = new GameApp[]
+    {
+        new("霓虹贪吃蛇", "Snake", 5201, "snake"),
+        new("方块坠落", "Tetris", 5202, "tetris"),
+        new("数字合并", "2048", 5203, "2048"),
+        new("霓虹打砖块", "Breakout", 5205, "breakout"),
+        new("霓虹扫雷", "Minesweeper", 5206, "minesweeper"),
+        new("霓虹切水果", "Slicer", 5207, "slicer"),
+        new("霓虹泡泡龙", "Bubble", 5208, "bubble"),
+        new("霓虹小蜜蜂", "Galaxian", 5209, "galaxian"),
+        new("霓虹像素鸟", "Flappy", 5210, "flappy"),
+        new("像素坦克大战", "Tank", 5211, "tank"),
+    };
+}

@@ -1,3 +1,6 @@
+// 存档读写统一交给 NetGame.Shared 的公共工具。
+import { loadNumber, saveNumber } from '/_content/NetGame.Shared/js/common.js';
+
 // 霓虹打砖块的渲染与输入层：画面绘制在 Canvas 上，规则全在 C# (BreakoutGame) 里。
 // 逻辑坐标固定 320x480，按画布尺寸等比缩放。
 
@@ -79,20 +82,11 @@ export function dispose() {
 }
 
 export function loadHighScore() {
-    try {
-        const value = Number.parseInt(window.localStorage.getItem('breakout.highScore') ?? '0', 10);
-        return Number.isFinite(value) && value > 0 ? value : 0;
-    } catch {
-        return 0;
-    }
+    return loadNumber('breakout.highScore');
 }
 
 export function saveHighScore(value) {
-    try {
-        window.localStorage.setItem('breakout.highScore', String(value));
-    } catch {
-        // 隐私模式下不可用，忽略。
-    }
+    saveNumber('breakout.highScore', value);
 }
 
 export function playSound(kind) {

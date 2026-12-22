@@ -5,57 +5,33 @@
 <PageTitle>霓虹像素鸟 · C# 11 + WebAssembly</PageTitle>
 
 <main class="game">
-    <header class="topbar">
-        <a class="topbar-back" href="http://localhost:5200/">← 桌面</a>
-        <h1>霓虹像素鸟</h1>
-        <div class="stats">
-            <div class="stat">
-                <span class="stat-label">得分</span>
-                <span class="stat-value">@_game.Score</span>
-            </div>
-            <div class="stat">
-                <span class="stat-label">最高分</span>
-                <span class="stat-value">@_game.BestScore</span>
-            </div>
-            <div class="stat">
-                <span class="stat-label">速度</span>
-                <span class="stat-value">@((int)_game.PipeSpeed)</span>
-            </div>
-        </div>
-    </header>
+    <GameHeader Title="霓虹像素鸟" Stats="Stats" />
 
     <section class="board">
         <canvas class="board-canvas" @ref="_canvasRef"></canvas>
 
         @if (_game.Status == GameStatus.Ready)
         {
-            <div class="overlay">
-                <p class="overlay-title">霓虹像素鸟</p>
-                <p class="overlay-text">点击 / 空格扇翅，钻过管道缝隙 · 撞管道或落地就结束 · 点得越快飞得越高</p>
-                <button type="button" class="action" @onclick="Flap">开始游戏</button>
-            </div>
+            <GameOverlay Title="霓虹像素鸟" ButtonText="开始游戏" OnAction="Flap">
+            点击 / 空格扇翅，钻过管道缝隙 · 撞管道或落地就结束 · 点得越快飞得越高
+            </GameOverlay>
         }
         else if (_game.Status == GameStatus.Paused)
         {
-            <div class="overlay">
-                <p class="overlay-title">已暂停</p>
-                <p class="overlay-text">当前得分 @_game.Score · 最高分 @_game.BestScore</p>
-                <button type="button" class="action" @onclick="TogglePause">继续游戏</button>
-            </div>
+            <GameOverlay Title="已暂停" ButtonText="继续游戏" OnAction="TogglePause">
+            当前得分 @_game.Score · 最高分 @_game.BestScore
+            </GameOverlay>
         }
         else if (_game.Status == GameStatus.Over)
         {
-            <div class="overlay is-over">
-                <p class="overlay-title">撞上了</p>
-                <p class="overlay-text">
+            <GameOverlay Title="撞上了" IsOver="true" ButtonText="再来一局" OnAction="StartNewGame">
+            
                     本局得分 <strong>@_game.Score</strong> · 最高分 <strong>@_game.BestScore</strong>
                     @if (_isNewRecord)
                     {
                         <span class="record">刷新纪录！</span>
                     }
-                </p>
-                <button type="button" class="action" @onclick="StartNewGame">再来一局</button>
-            </div>
+            </GameOverlay>
         }
     </section>
 
@@ -70,6 +46,13 @@
 </main>
 
 @code {
+    private IReadOnlyList<StatItem> Stats => new StatItem[]
+    {
+        new StatItem("得分", _game.Score),
+        new StatItem("最高分", _game.BestScore),
+        new StatItem("速度", ((int)_game.PipeSpeed))
+    };
+
     private readonly FlappyGame _game = new();
 
     private ElementReference _canvasRef;

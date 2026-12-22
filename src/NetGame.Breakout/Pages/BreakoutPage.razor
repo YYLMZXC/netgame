@@ -5,75 +5,44 @@
 <PageTitle>霓虹打砖块 · C# 11 + WebAssembly</PageTitle>
 
 <main class="game">
-    <header class="topbar">
-        <a class="topbar-back" href="http://localhost:5200/">← 桌面</a>
-        <h1>霓虹打砖块</h1>
-        <div class="stats">
-            <div class="stat">
-                <span class="stat-label">得分</span>
-                <span class="stat-value">@_game.Score</span>
-            </div>
-            <div class="stat">
-                <span class="stat-label">最高分</span>
-                <span class="stat-value">@_game.HighScore</span>
-            </div>
-            <div class="stat">
-                <span class="stat-label">生命</span>
-                <span class="stat-value">@_game.Lives</span>
-            </div>
-            <div class="stat">
-                <span class="stat-label">关卡</span>
-                <span class="stat-value">@_game.Level/@BreakoutGame.MaxLevel</span>
-            </div>
-        </div>
-    </header>
+    <GameHeader Title="霓虹打砖块" Stats="Stats" />
 
     <section class="board">
         <canvas class="board-canvas" @ref="_canvasRef"></canvas>
 
         @if (_game.Status == GameStatus.Ready)
         {
-            <div class="overlay">
-                <p class="overlay-title">霓虹打砖块</p>
-                <p class="overlay-text">← → / A D 移动挡板 · 空格 / 点击发射 · 鼠标或手指可直接拖动瞄准 · 清空砖块进下一关</p>
-                <button type="button" class="action" @onclick="StartNewGame">开始游戏</button>
-            </div>
+            <GameOverlay Title="霓虹打砖块" ButtonText="开始游戏" OnAction="StartNewGame">
+            ← → / A D 移动挡板 · 空格 / 点击发射 · 鼠标或手指可直接拖动瞄准 · 清空砖块进下一关
+            </GameOverlay>
         }
         else if (_game.Status == GameStatus.Paused)
         {
-            <div class="overlay">
-                <p class="overlay-title">已暂停</p>
-                <p class="overlay-text">当前得分 @_game.Score · 第 @_game.Level 关</p>
-                <button type="button" class="action" @onclick="TogglePause">继续游戏</button>
-            </div>
+            <GameOverlay Title="已暂停" ButtonText="继续游戏" OnAction="TogglePause">
+            当前得分 @_game.Score · 第 @_game.Level 关
+            </GameOverlay>
         }
         else if (_game.Status == GameStatus.Cleared)
         {
-            <div class="overlay">
-                <p class="overlay-title">全部通关！</p>
-                <p class="overlay-text">
+            <GameOverlay Title="全部通关！" ButtonText="再玩一次" OnAction="StartNewGame">
+            
                     本局得分 <strong>@_game.Score</strong> · 最高分 <strong>@_game.HighScore</strong>
                     @if (_isNewRecord)
                     {
                         <span class="record">刷新纪录！</span>
                     }
-                </p>
-                <button type="button" class="action" @onclick="StartNewGame">再玩一次</button>
-            </div>
+            </GameOverlay>
         }
         else if (_game.Status == GameStatus.Over)
         {
-            <div class="overlay is-over">
-                <p class="overlay-title">游戏结束</p>
-                <p class="overlay-text">
+            <GameOverlay Title="游戏结束" IsOver="true" ButtonText="再来一局" OnAction="StartNewGame">
+            
                     本局得分 <strong>@_game.Score</strong> · 最高分 <strong>@_game.HighScore</strong> · 到达第 <strong>@_game.Level</strong> 关
                     @if (_isNewRecord)
                     {
                         <span class="record">刷新纪录！</span>
                     }
-                </p>
-                <button type="button" class="action" @onclick="StartNewGame">再来一局</button>
-            </div>
+            </GameOverlay>
         }
     </section>
 
@@ -89,6 +58,14 @@
 </main>
 
 @code {
+    private IReadOnlyList<StatItem> Stats => new StatItem[]
+    {
+        new StatItem("得分", _game.Score),
+        new StatItem("最高分", _game.HighScore),
+        new StatItem("生命", _game.Lives),
+        new StatItem("关卡", _game.Level + "/" + BreakoutGame.MaxLevel)
+    };
+
     private readonly BreakoutGame _game = new();
     private readonly List<int> _brickBuffer = new();
     private readonly List<double> _particleBuffer = new();

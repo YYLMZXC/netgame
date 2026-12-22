@@ -5,61 +5,33 @@
 <PageTitle>霓虹扫雷 · C# 11 + WebAssembly</PageTitle>
 
 <main class="game">
-    <header class="topbar">
-        <a class="topbar-back" href="http://localhost:5200/">← 桌面</a>
-        <h1>霓虹扫雷</h1>
-        <div class="stats">
-            <div class="stat">
-                <span class="stat-label">剩余雷</span>
-                <span class="stat-value">@_game.RemainingMines</span>
-            </div>
-            <div class="stat">
-                <span class="stat-label">时间</span>
-                <span class="stat-value">@_game.TimeSeconds</span>
-            </div>
-            <div class="stat">
-                <span class="stat-label">最佳</span>
-                <span class="stat-value">@(_currentBest > 0 ? _currentBest + "s" : "—")</span>
-            </div>
-            <div class="stat">
-                <span class="stat-label">规模</span>
-                <span class="stat-value">@_game.Columns×@_game.Rows</span>
-            </div>
-        </div>
-    </header>
+    <GameHeader Title="霓虹扫雷" Stats="Stats" />
 
     <section class="board">
         <canvas class="board-canvas" @ref="_canvasRef"></canvas>
 
         @if (_game.Status == GameStatus.Ready)
         {
-            <div class="overlay">
-                <p class="overlay-title">霓虹扫雷</p>
-                <p class="overlay-text">空格 / 数字提示周围雷数 · 点击揭开 · 右键或长按插旗 · 首点必安全 · 揭开全部安全格获胜</p>
-                <button type="button" class="action" @onclick="StartNewGame">开始游戏</button>
-            </div>
+            <GameOverlay Title="霓虹扫雷" ButtonText="开始游戏" OnAction="StartNewGame">
+            空格 / 数字提示周围雷数 · 点击揭开 · 右键或长按插旗 · 首点必安全 · 揭开全部安全格获胜
+            </GameOverlay>
         }
         else if (_game.Status == GameStatus.Won)
         {
-            <div class="overlay">
-                <p class="overlay-title">排雷完成</p>
-                <p class="overlay-text">
+            <GameOverlay Title="排雷完成" ButtonText="再来一局" OnAction="StartNewGame">
+            
                     用时 <strong>@_game.TimeSeconds</strong> 秒 · 最佳 <strong>@_currentBest</strong> 秒
                     @if (_isNewRecord)
                     {
                         <span class="record">刷新纪录！</span>
                     }
-                </p>
-                <button type="button" class="action" @onclick="StartNewGame">再来一局</button>
-            </div>
+            </GameOverlay>
         }
         else if (_game.Status == GameStatus.Lost)
         {
-            <div class="overlay is-over">
-                <p class="overlay-title">踩到雷了</p>
-                <p class="overlay-text">用时 <strong>@_game.TimeSeconds</strong> 秒 · 最佳 <strong>@(_currentBest > 0 ? _currentBest + " 秒" : "暂无")</strong></p>
-                <button type="button" class="action" @onclick="StartNewGame">再来一局</button>
-            </div>
+            <GameOverlay Title="踩到雷了" IsOver="true" ButtonText="再来一局" OnAction="StartNewGame">
+            用时 <strong>@_game.TimeSeconds</strong> 秒 · 最佳 <strong>@(_currentBest > 0 ? _currentBest + " 秒" : "暂无")</strong>
+            </GameOverlay>
         }
     </section>
 
@@ -74,6 +46,14 @@
 </main>
 
 @code {
+    private IReadOnlyList<StatItem> Stats => new StatItem[]
+    {
+        new StatItem("剩余雷", _game.RemainingMines),
+        new StatItem("时间", _game.TimeSeconds),
+        new StatItem("最佳", (_currentBest > 0 ? _currentBest + "s" : "—")),
+        new StatItem("规模", _game.Columns + "×" + _game.Rows)
+    };
+
     private readonly MinesweeperGame _game = new();
 
     private ElementReference _canvasRef;

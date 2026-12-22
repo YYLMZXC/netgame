@@ -1,3 +1,6 @@
+// 存档读写统一交给 NetGame.Shared 的公共工具。
+import { loadNumber, saveNumber } from '/_content/NetGame.Shared/js/common.js';
+
 // 霓虹扫雷的渲染与输入层：棋盘画在 Canvas 上，规则全在 C# (MinesweeperGame) 里。
 // 左键揭开，右键或长按插旗；没有计时循环，仅在需要时重绘。
 
@@ -79,20 +82,11 @@ export function dispose() {
 }
 
 export function loadBest(key) {
-    try {
-        const value = Number.parseInt(window.localStorage.getItem('minesweeper.best.' + key) ?? '0', 10);
-        return Number.isFinite(value) && value > 0 ? value : 0;
-    } catch {
-        return 0;
-    }
+    return loadNumber('minesweeper.best.' + key);
 }
 
 export function saveBest(key, seconds) {
-    try {
-        window.localStorage.setItem('minesweeper.best.' + key, String(seconds));
-    } catch {
-        // 隐私模式下不可用，忽略。
-    }
+    saveNumber('minesweeper.best.' + key, seconds);
 }
 
 export function playSound(kind) {

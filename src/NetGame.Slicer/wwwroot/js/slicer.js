@@ -1,3 +1,6 @@
+// 存档读写统一交给 NetGame.Shared 的公共工具。
+import { loadNumber, saveNumber } from '/_content/NetGame.Shared/js/common.js';
+
 // 霓虹切水果的渲染与输入层：水果物理与判定都在 C# (SlicerGame)，
 // 这里只负责绘制、收集挥砍轨迹、把每一小段轨迹交给 C# 做线段相交。
 
@@ -84,20 +87,11 @@ export function dispose() {
 }
 
 export function loadBest() {
-    try {
-        const value = Number.parseInt(window.localStorage.getItem('slicer.best') ?? '0', 10);
-        return Number.isFinite(value) && value > 0 ? value : 0;
-    } catch {
-        return 0;
-    }
+    return loadNumber('slicer.best');
 }
 
 export function saveBest(value) {
-    try {
-        window.localStorage.setItem('slicer.best', String(value));
-    } catch {
-        // 隐私模式下不可用，忽略。
-    }
+    saveNumber('slicer.best', value);
 }
 
 export function playSound(kind) {

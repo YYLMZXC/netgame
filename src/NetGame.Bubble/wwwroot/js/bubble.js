@@ -1,3 +1,6 @@
+// 存档读写统一交给 NetGame.Shared 的公共工具。
+import { loadNumber, saveNumber } from '/_content/NetGame.Shared/js/common.js';
+
 // 霓虹泡泡龙的渲染与输入层：网格、飞行与爆破判定都在 C# (BubbleGame)，
 // 这里只绘制泡泡、瞄准虚线、发射器与火花，并把指针位置/点击交给 C#。
 
@@ -69,20 +72,11 @@ export function dispose() {
 }
 
 export function loadBest() {
-    try {
-        const value = Number.parseInt(window.localStorage.getItem('bubble.best') ?? '0', 10);
-        return Number.isFinite(value) && value > 0 ? value : 0;
-    } catch {
-        return 0;
-    }
+    return loadNumber('bubble.best');
 }
 
 export function saveBest(value) {
-    try {
-        window.localStorage.setItem('bubble.best', String(value));
-    } catch {
-        // 隐私模式下不可用，忽略。
-    }
+    saveNumber('bubble.best', value);
 }
 
 export function playSound(kind) {

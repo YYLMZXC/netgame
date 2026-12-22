@@ -1,3 +1,6 @@
+// 存档读写统一交给 NetGame.Shared 的公共工具。
+import { loadNumber, saveNumber } from '/_content/NetGame.Shared/js/common.js';
+
 // 霓虹像素鸟的渲染与输入层：重力、碰撞与计分都在 C# (FlappyGame)，
 // 这里负责天空/云/管道/小鸟绘制以及点击、空格扇翅的采集。
 
@@ -71,20 +74,11 @@ export function dispose() {
 }
 
 export function loadBest() {
-    try {
-        const value = Number.parseInt(window.localStorage.getItem('flappy.best') ?? '0', 10);
-        return Number.isFinite(value) && value > 0 ? value : 0;
-    } catch {
-        return 0;
-    }
+    return loadNumber('flappy.best');
 }
 
 export function saveBest(value) {
-    try {
-        window.localStorage.setItem('flappy.best', String(value));
-    } catch {
-        // 隐私模式下不可用，忽略。
-    }
+    saveNumber('flappy.best', value);
 }
 
 export function playSound(kind) {

@@ -91,7 +91,7 @@ h1:focus {
         content: var(--blazor-load-percentage-text, "正在加载");
     }
 
-/* ===== 游戏页通用外壳（贪吃蛇、俄罗斯方块共用） ===== */
+/* ===== 游戏页通用外壳（各游戏共用，由 NetGame.Shared 统一提供） ===== */
 
 .game {
     width: min(100%, calc(78vh * 1.2));

@@ -1,3 +1,6 @@
+// 存档读写统一交给 NetGame.Shared 的公共工具。
+import { loadNumber, saveNumber } from '/_content/NetGame.Shared/js/common.js';
+
 // 贪吃蛇的渲染与输入层：只负责画布绘制、帧循环和键盘/触摸采集，
 // 所有游戏规则都在 C# (SnakeGame) 里，通过 JS 互操作驱动。
 
@@ -70,21 +73,11 @@ export function dispose() {
 }
 
 export function loadHighScore() {
-    try {
-        const raw = window.localStorage.getItem('snake.highScore');
-        const value = Number.parseInt(raw ?? '0', 10);
-        return Number.isFinite(value) && value > 0 ? value : 0;
-    } catch {
-        return 0;
-    }
+    return loadNumber('snake.highScore');
 }
 
 export function saveHighScore(value) {
-    try {
-        window.localStorage.setItem('snake.highScore', String(value));
-    } catch {
-        // 隐私模式下 localStorage 不可用，忽略即可。
-    }
+    saveNumber('snake.highScore', value);
 }
 
 export function playSound(kind) {
