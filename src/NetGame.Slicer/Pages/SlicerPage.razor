@@ -1,0 +1,356 @@
+@using NetGame.Slicer.Game
+@inject IJSRuntime JS
+@implements IAsyncDisposable
+
+<PageTitle>霓虹切水果 · C# 11 + WebAssembly</PageTitle>
+
+<main class="game">
+    <header class="topbar">
+        <a class="topbar-back" href="http://localhost:5200/">← 桌面</a>
+        <h1>霓虹切水果</h1>
+        <div class="stats">
+            <div class="stat">
+                <span class="stat-label">得分</span>
+                <span class="stat-value">@_game.Score</span>
+            </div>
+            <div class="stat">
+                <span class="stat-label">最高分</span>
+                <span class="stat-value">@_game.BestScore</span>
+            </div>
+            <div class="stat">
+                <span class="stat-label">生命</span>
+                <span class="stat-value">@_game.Lives</span>
+            </div>
+            <div class="stat">
+                <span class="stat-label">已切</span>
+                <span class="stat-value">@_game.SlicedCount</span>
+            </div>
+        </div>
+    </header>
+
+    <section class="board">
+        <canvas class="board-canvas" @ref="_canvasRef"></canvas>
+
+        @if (_game.Status == GameStatus.Ready)
+        {
+            <div class="overlay">
+                <p class="overlay-title">霓虹切水果</p>
+                <p class="overlay-text">按住并滑动鼠标 / 手指挥砍水果 · 一刀多切有连击加分 · 漏掉三个水果结束 · 切到炸弹立即结束</p>
+                <button type="button" class="action" @onclick="StartNewGame">开始游戏</button>
+            </div>
+        }
+        else if (_game.Status == GameStatus.Paused)
+        {
+            <div class="overlay">
+                <p class="overlay-title">已暂停</p>
+                <p class="overlay-text">当前得分 @_game.Score · 已切 @_game.SlicedCount 个</p>
+                <button type="button" class="action" @onclick="TogglePause">继续游戏</button>
+            </div>
+        }
+        else if (_game.Status == GameStatus.Over)
+        {
+            <div class="overlay is-over">
+                <p class="overlay-title">@(_game.BombHit ? "切到炸弹了" : "水果漏光了")</p>
+                <p class="overlay-text">
+                    本局得分 <strong>@_game.Score</strong> · 最高分 <strong>@_game.BestScore</strong> · 已切 <strong>@_game.SlicedCount</strong> 个
+                    @if (_isNewRecord)
+                    {
+                        <span class="record">刷新纪录！</span>
+                    }
+                </p>
+                <button type="button" class="action" @onclick="StartNewGame">再来一局</button>
+            </div>
+        }
+    </section>
+
+    <footer class="game-footer">
+        <p class="hint">按住滑动挥砍 · 别碰炸弹 · P 暂停 · R 重开 · 手机直接滑动屏幕</p>
+        <div class="pad">
+            <button type="button" class="pad-key" @onclick="TogglePause">暂停</button>
+            <button type="button" class="pad-key pad-restart" @onclick="StartNewGame">重开</button>
+        </div>
+    </footer>
+</main>
+
+@code {
+    private readonly SlicerGame _game = new();
+    private readonly List<double> _fruitBuffer = new();
+    private readonly List<double> _halfBuffer = new();
+    private readonly List<double> _sparkBuffer = new();
+
+    private ElementReference _canvasRef;
+    private IJSObjectReference? _module;
+    private DotNetObjectReference<SlicerPage>? _selfReference;
+
+    private double _lastTimestamp;
+    private double _accumulator;
+    private bool _isNewRecord;
+    private bool _initialized;
+
+    private int _hudScore = -1;
+    private int _hudBest = -1;
+    private int _hudLives = -1;
+    private int _hudSliced = -1;
+    private GameStatus _hudStatus = (GameStatus)(-1);
+
+    protected override async Task OnAfterRenderAsync(bool firstRender)
+    {
+        if (!firstRender || _initialized)
+        {
+            return;
+        }
+
+        _initialized = true;
+        _selfReference = DotNetObjectReference.Create(this);
+
+        try
+        {
+            _module = await JS.InvokeAsync<IJSObjectReference>("import", "./js/slicer.js");
+
+            int storedBest = await _module.InvokeAsync<int>("loadBest");
+            _game.SetBestScore(storedBest);
+
+            await _module.InvokeVoidAsync("init", _canvasRef, _selfReference);
+        }
+        catch (JSException)
+        {
+            // 渲染脚本加载失败时保持界面可用。
+        }
+
+        SyncHud();
+    }
+
+    [JSInvokable]
+    public object OnFrame(double timestamp)
+    {
+        if (_game.Status == GameStatus.Running)
+        {
+            double delta = _lastTimestamp == 0 ? 0 : timestamp - _lastTimestamp;
+            _lastTimestamp = timestamp;
+            _accumulator += Math.Min(delta, 100);
+
+            int previousLives = _game.Lives;
+            int guard = 0;
+            while (_accumulator >= 16.6667 && _game.Status == GameStatus.Running && guard < 8)
+            {
+                _accumulator -= 16.6667;
+                _game.Update(SlicerGame.StepSeconds);
+                guard++;
+            }
+
+            if (_game.Lives < previousLives)
+            {
+                PlaySound("miss");
+            }
+        }
+        else
+        {
+            _lastTimestamp = timestamp;
+            _accumulator = 0;
+        }
+
+        SyncHud();
+        return BuildFrame(timestamp);
+    }
+
+    [JSInvokable]
+    public object OnSlice(double ax, double ay, double bx, double by)
+    {
+        if (_game.Status != GameStatus.Running)
+        {
+            return BuildFrame(0);
+        }
+
+        SliceOutcome outcome = _game.Slice(ax, ay, bx, by);
+        if (outcome.HitBomb)
+        {
+            PlaySound("bomb");
+        }
+        else if (outcome.Sliced > 0)
+        {
+            PlaySound("slice");
+        }
+
+        if (outcome.Sliced > 0)
+        {
+            SyncHud();
+        }
+
+        return BuildFrame(0);
+    }
+
+    [JSInvokable]
+    public void OnCommand(string command)
+    {
+        switch (command)
+        {
+            case "start":
+                StartNewGame();
+                break;
+            case "pause":
+                TogglePause();
+                break;
+            case "auto-pause":
+                if (_game.Status == GameStatus.Running)
+                {
+                    TogglePause();
+                }
+
+                break;
+        }
+
+        SyncHud();
+    }
+
+    private void StartNewGame()
+    {
+        _game.Start();
+        _isNewRecord = false;
+        _accumulator = 0;
+        _lastTimestamp = 0;
+        SyncHud();
+    }
+
+    private void TogglePause()
+    {
+        if (_game.Status == GameStatus.Ready || _game.Status == GameStatus.Over)
+        {
+            StartNewGame();
+            return;
+        }
+
+        _game.TogglePause();
+        _accumulator = 0;
+    }
+
+    private object BuildFrame(double timestamp)
+    {
+        _fruitBuffer.Clear();
+        foreach (Fruit fruit in _game.Fruits)
+        {
+            _fruitBuffer.Add(Math.Round(fruit.X, 1));
+            _fruitBuffer.Add(Math.Round(fruit.Y, 1));
+            _fruitBuffer.Add(Math.Round(fruit.Radius, 1));
+            _fruitBuffer.Add(fruit.Kind);
+            _fruitBuffer.Add(Math.Round(fruit.Angle, 2));
+        }
+
+        _halfBuffer.Clear();
+        foreach (FruitHalf half in _game.Halves)
+        {
+            _halfBuffer.Add(Math.Round(half.X, 1));
+            _halfBuffer.Add(Math.Round(half.Y, 1));
+            _halfBuffer.Add(Math.Round(half.Angle, 2));
+            _halfBuffer.Add(Math.Round(half.Life, 2));
+            _halfBuffer.Add(half.Kind);
+        }
+
+        _sparkBuffer.Clear();
+        foreach (Spark spark in _game.Sparks)
+        {
+            _sparkBuffer.Add(Math.Round(spark.X, 1));
+            _sparkBuffer.Add(Math.Round(spark.Y, 1));
+            _sparkBuffer.Add(spark.Kind);
+        }
+
+        return new
+        {
+            width = SlicerGame.ViewWidth,
+            height = SlicerGame.ViewHeight,
+            status = _game.Status.ToString().ToLowerInvariant(),
+            time = timestamp,
+            fruits = _fruitBuffer,
+            halves = _halfBuffer,
+            sparks = _sparkBuffer
+        };
+    }
+
+    private void SyncHud()
+    {
+        if (_hudScore == _game.Score
+            && _hudBest == _game.BestScore
+            && _hudLives == _game.Lives
+            && _hudSliced == _game.SlicedCount
+            && _hudStatus == _game.Status)
+        {
+            return;
+        }
+
+        bool finished = _game.Status == GameStatus.Over && _hudStatus != GameStatus.Over;
+        if (finished)
+        {
+            _isNewRecord = _game.Score > 0 && _game.Score >= _game.BestScore;
+            _ = PersistBestAsync();
+        }
+
+        _hudScore = _game.Score;
+        _hudBest = _game.BestScore;
+        _hudLives = _game.Lives;
+        _hudSliced = _game.SlicedCount;
+        _hudStatus = _game.Status;
+
+        StateHasChanged();
+    }
+
+    private void PlaySound(string kind)
+    {
+        IJSObjectReference? module = _module;
+        if (module is null)
+        {
+            return;
+        }
+
+        _ = InvokeSoundAsync(module, kind);
+    }
+
+    private static async Task InvokeSoundAsync(IJSObjectReference module, string kind)
+    {
+        try
+        {
+            await module.InvokeVoidAsync("playSound", kind);
+        }
+        catch (JSDisconnectedException)
+        {
+            // 页面已卸载，忽略。
+        }
+    }
+
+    private async Task PersistBestAsync()
+    {
+        IJSObjectReference? module = _module;
+        if (module is null)
+        {
+            return;
+        }
+
+        try
+        {
+            await module.InvokeVoidAsync("saveBest", _game.BestScore);
+        }
+        catch (JSDisconnectedException)
+        {
+            // 页面已卸载，忽略。
+        }
+    }
+
+    public async ValueTask DisposeAsync()
+    {
+        IJSObjectReference? module = _module;
+        _module = null;
+
+        if (module is not null)
+        {
+            try
+            {
+                await module.InvokeVoidAsync("dispose");
+                await module.DisposeAsync();
+            }
+            catch (JSDisconnectedException)
+            {
+                // 页面已卸载，忽略。
+            }
+        }
+
+        _selfReference?.Dispose();
+    }
+}
