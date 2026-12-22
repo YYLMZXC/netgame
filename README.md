@@ -1,6 +1,6 @@
 # 霓虹游戏桌面 · C# 11 + WebAssembly
 
-十一个**互相独立**的 Blazor WebAssembly 应用：一个仿手机桌面的启动器，加上十款各自可单独运行、单独部署的游戏。
+十一个**互相独立**的 Blazor WebAssembly 应用：一个仿手机桌面的启动器，加上十一款各自可单独运行、单独部署的游戏。
 
 | 项目 | 开发端口 | 作用 |
 | --- | --- | --- |
@@ -15,14 +15,15 @@
 | `src/NetGame.Galaxian` | 5209 | 霓虹小蜜蜂（自带规则引擎、渲染脚本、样式） |
 | `src/NetGame.Flappy` | 5210 | 霓虹像素鸟（自带规则引擎、渲染脚本、样式） |
 | `src/NetGame.Tank` | 5211 | 像素坦克大战（自带规则引擎、渲染脚本、样式） |
+| `src/NetGame.Pong` | 5212 | 霓虹乒乓（自带规则引擎、渲染脚本、样式） |
 | `src/NetGame.Shared` | — | 共享外壳：主题 CSS、顶部栏/浮层组件、存档与音效 JS 工具 |
 
-所有游戏规则都用 **C# 11** 编写并编译成 WebAssembly 在浏览器里跑，画面通过 Blazor JS 互操作绘制到 Canvas。十个引擎都不引用任何浏览器 API，可以脱离 WASM 在普通 .NET 里运行与测试。
+所有游戏规则都用 **C# 11** 编写并编译成 WebAssembly 在浏览器里跑，画面通过 Blazor JS 互操作绘制到 Canvas。十一个引擎都不引用任何浏览器 API，可以脱离 WASM 在普通 .NET 里运行与测试。
 
 ## 解耦说明
 
 - **共享外壳，不共享规则**：`NetGame.Shared` 是 Razor 类库，只提供主题样式、`GameHeader`/`GameOverlay` 组件和公共 JS（编号存档、滑音音效）。它不包含任何游戏逻辑，游戏项目引用它只为了少写重复的壳。
-- **游戏之间互不引用**：十款游戏彼此没有 ProjectReference，各自拥有 `csproj`、`Program.cs`、`index.html`、`wwwroot`、`Game/` 与独立的渲染脚本，删掉任意一个不影响其余项目。
+- **游戏之间互不引用**：十一款游戏彼此没有 ProjectReference，各自拥有 `csproj`、`Program.cs`、`index.html`、`wwwroot`、`Game/` 与独立的渲染脚本，删掉任意一个不影响其余项目。
 - **规则内聚**：每个游戏的引擎放在自己的 `Game/` 目录里，零浏览器依赖，可以脱离 WASM 在普通 .NET 里做断言测试。
 - **桌面数据驱动**：游戏清单集中在 `GameCatalog.cs`（名称、标签、端口、图标键），图标由 `AppIcon` 组件按 key 渲染；新增游戏只改清单一行并加一个图标分支。
 - **仍可独立发布**：共享库随项目一起编译，每个游戏依然能单独 `dotnet publish` 成静态站点。
@@ -43,6 +44,7 @@ dotnet run --project src/NetGame.Bubble      # http://localhost:5208
 dotnet run --project src/NetGame.Galaxian    # http://localhost:5209
 dotnet run --project src/NetGame.Flappy      # http://localhost:5210
 dotnet run --project src/NetGame.Tank        # http://localhost:5211
+dotnet run --project src/NetGame.Pong        # http://localhost:5212
 ```
 
 单独只想玩某一款时，直接开对应端口即可，不依赖桌面应用。
@@ -170,6 +172,18 @@ dotnet build net-game.slnx
 | `P` / `Esc` | 暂停 / 继续 |
 | `Enter` / `R` | 开始或重新开始 |
 
+### 霓虹乒乓（5212）
+
+480×300 球场，玩家在左、电脑在右，先到 7 分获胜；挡板接球的位置决定反弹角度，每接一球球速加快 14（上限 640），最长回合数保存在浏览器。
+
+| 输入 | 行为 |
+| --- | --- |
+| `↑ ↓` / `W S` | 移动挡板 |
+| 鼠标 / 手指拖动 | 挡板直接跟随指针纵向位置 |
+| `空格` / 点击浮层 | 开球 |
+| `P` / `Esc` | 暂停 / 继续 |
+| `Enter` / `R` | 开始或重新开始 |
+
 十一款游戏都有屏幕按钮，手机可直接玩；最高分与最佳成绩各自保存在浏览器 `localStorage`。
 
 ## 目录结构
@@ -188,6 +202,7 @@ net-game.slnx                     # 十二个项目组成的解决方案
 ├── Galaxian-Run.run.xml          # 运行小蜜蜂
 ├── Flappy-Run.run.xml            # 运行像素鸟
 ├── Tank-Run.run.xml              # 运行坦克大战
+├── Pong-Run.run.xml              # 运行乒乓
 └── SnakeWasm-Build.run.xml       # 编译整个解决方案
 src/
 ├── NetGame.Shared/               # 共享 Razor 类库（无游戏规则）
@@ -254,17 +269,23 @@ src/
     │   └── FlappyGame.cs         # 重力与扇翅、管道生成、碰撞与计分
     ├── Pages/FlappyPage.razor(.css)  # 页面、HUD、覆盖层、扇翅按钮
     └── wwwroot/js/flappy.js      # 天空/云/管道/小鸟绘制、输入、存档、音效
-└── NetGame.Tank/                 # 坦克大战应用
+├── NetGame.Tank/                 # 坦克大战应用
     ├── Game/                     # 纯 C# 规则引擎
     │   ├── TankTypes.cs          # GameStatus / Direction / PlayerInput / Tank / Shell
     │   └── TankGame.cs           # 格子地图、砖墙钢墙、敌人 AI、炮弹与波次
     ├── Pages/TankPage.razor(.css)    # 页面、HUD、覆盖层、方向与开火按钮
     └── wwwroot/js/tank.js        # 砖墙/钢墙/基地/坦克绘制、输入、存档、音效
+└── NetGame.Pong/                 # 乒乓应用
+    ├── Game/                     # 纯 C# 规则引擎
+    │   ├── PongTypes.cs          # GameStatus
+    │   └── PongGame.cs           # 挡板移动、球反弹与加速、电脑 AI、7 分制
+    ├── Pages/PongPage.razor(.css)    # 页面、HUD、覆盖层、上下移动按钮
+    └── wwwroot/js/pong.js        # 球场、球轨迹、比分绘制、指针瞄准、存档、音效
 ```
 
 ## 架构要点
 
-1. **规则与渲染分离**：`SnakeGame` / `TetrisGame` / `Game2048` / `BreakoutGame` / `MinesweeperGame` / `SlicerGame` / `BubbleGame` / `GalaxianGame` / `FlappyGame` / `TankGame` 只暴露状态与命令（`Start`、`Step`、`MoveLeft`、`Rotate`、`Move`、`Launch`、`Reveal`、`Slice`、`Shoot`、`Flap`、`TogglePause` 等），不引用 JS、DOM 或 Blazor。
+1. **规则与渲染分离**：`SnakeGame` / `TetrisGame` / `Game2048` / `BreakoutGame` / `MinesweeperGame` / `SlicerGame` / `BubbleGame` / `GalaxianGame` / `FlappyGame` / `TankGame` / `PongGame` 只暴露状态与命令（`Start`、`Step`、`MoveLeft`、`Rotate`、`Move`、`Launch`、`Reveal`、`Slice`、`Shoot`、`Flap`、`TogglePause` 等），不引用 JS、DOM 或 Blazor。
 2. **单次互操作往返**：动作类游戏每帧给 JS 一份渲染数据，JS 调用 `OnFrame(timestamp)` 后直接用返回值绘制，避免每帧多次跨语言调用；方块坠落还复用同一帧数据画 NEXT 预览。数字合并没有计时循环，只在开局与每次滑动时往返一次。
 3. **固定步长累加器**：贪吃蛇、方块坠落、打砖块以固定步长累加真实时间，单帧最多补偿 100~250ms，掉帧或切回页面时不会瞬移。
 4. **输入与 UI 节流**：键盘/触摸在 JS 侧采集后转成命令字符串或按键位掩码交给 C#；HUD 只在分数、最高分、等级/生命、状态变化时 `StateHasChanged`，其余帧只画 Canvas。
@@ -278,9 +299,10 @@ src/
 12. **小蜜蜂的俯冲与波次**：编队整体做正弦漂移，随机挑选编队敌人脱离并沿目标横坐标插值俯冲、边冲边瞄准射击；飞出屏幕后回到编队格，清空一波后提速重排。
 13. **像素鸟的手感参数**：重力 1120、扇翅冲量 340、缝隙 138，扇翅间隔约 0.3 秒即可维持高度；准备状态下小鸟悬停起伏，第一次扇翅才开始下落，撞顶只夹住位置、不判负。
 14. **坦克的格子判定**：坦克按轴对齐移动，落位前把 26px 方形覆盖到的格子全部检查一遍，砖墙可被炮弹打穿、钢墙只挡弹；基地有 3 点防护，基地被摧毁或生命耗尽即结束；敌人只在基本对准玩家、贴近基地或偶发盲射时开火，避免开局乱轰。
-15. **生命周期管理**：`DotNetObjectReference`、`ResizeObserver`、键盘/指针监听在 `DisposeAsync` 与 JS `dispose()` 中成对释放；页面隐藏时自动暂停。
-16. **单页应用不带路由**：每个应用只有一个组件，`App.razor` 直接渲染页面组件，宿主 `index.html` 开启 SPA fallback 保证根路径可用。
-17. **共享外壳的边界**：主题样式、顶部栏、浮层、编号存档与滑音封装进 `NetGame.Shared`，游戏只保留自己的引擎、Canvas 渲染与关卡手感；共享库升级一次，十款游戏同步生效。页面脚本通过 `/_content/NetGame.Shared/js/common.js` 引入公共工具，主题样式同样走 `_content` 静态资源，不再各自复制一份。
+15. **乒乓的反弹与瞄准**：球按 5px 一步拆分推进防穿模，撞板时用「落点相对挡板中心」的偏移换算反弹角，每接一球提速并封顶；鼠标瞄准映射成挡板目标位，键盘上下键直接给方向，两种输入都由引擎按最大速度限速。电脑挡板每球带随机误差，速度低于球速上限，所以多拍之后必然出现空档。
+16. **生命周期管理**：`DotNetObjectReference`、`ResizeObserver`、键盘/指针监听在 `DisposeAsync` 与 JS `dispose()` 中成对释放；页面隐藏时自动暂停。
+17. **单页应用不带路由**：每个应用只有一个组件，`App.razor` 直接渲染页面组件，宿主 `index.html` 开启 SPA fallback 保证根路径可用。
+18. **共享外壳的边界**：主题样式、顶部栏、浮层、编号存档与滑音封装进 `NetGame.Shared`，游戏只保留自己的引擎、Canvas 渲染与关卡手感；共享库升级一次，十一款游戏同步生效。页面脚本通过 `/_content/NetGame.Shared/js/common.js` 引入公共工具，主题样式同样走 `_content` 静态资源，不再各自复制一份。
 
 ## 构建与发布
 
@@ -298,12 +320,13 @@ dotnet publish src/NetGame.Bubble  -c Release -o publish/bubble
 dotnet publish src/NetGame.Galaxian -c Release -o publish/galaxian
 dotnet publish src/NetGame.Flappy  -c Release -o publish/flappy
 dotnet publish src/NetGame.Tank    -c Release -o publish/tank
+dotnet publish src/NetGame.Pong    -c Release -o publish/pong
 ```
 
 每个 `publish/*/wwwroot` 都可以单独部署到任意静态托管；部署到不同域名时，记得同步修改 `Home.razor` 里的跳转地址与各游戏页的「← 桌面」链接。若需要更快的启动速度，可安装 `wasm-tools` workload 后加 `-p RunAOTCompilation=true`。
 
 ## 已验证内容
 
-- **规则层**（临时校验工程，直接引用引擎源码）：贪吃蛇 27 + 方块坠落 37 + 数字合并 30 + 打砖块 31 + 扫雷 29 + 切水果 27 + 泡泡龙 29 + 小蜜蜂 27 + 像素鸟 23 + 坦克大战 27 项断言全部通过。坦克大战覆盖基地与砖墙布局、敌人刷新与场上上限、移动与砖墙阻挡、炮弹打穿砖墙/钢墙挡弹、击毁得分、中弹掉命与复活无敌、生命耗尽与基地三发被毁、玩家炮弹不伤基地、清波推进、暂停与最高分保护，并额外校验了“只按住开火也能撑过 30 秒”的难度基线。
-- **构建**：`dotnet build net-game.slnx` 0 警告 0 错误，十一个应用均产出 `bin/Debug/net11.0/wwwroot`，共享资源位于 `_content/NetGame.Shared/`。
-- **浏览器实测**：桌面（5200）图标分别跳到 5201/5202/5203/5205/5206/5207/5208/5209/5210/5211，图标由 `GameCatalog` + `AppIcon` 渲染，10 个都正常；重构后再验证贪吃蛇、打砖块、切水果、坦克大战：顶部栏统计、开始浮层按钮、点击进入对局都正常，控制台无报错；游戏页「← 桌面」可返回；扫雷 9×9 棋盘、右键插旗、切中级；切水果挥砍计分；泡泡龙瞄准发射；小蜜蜂移动开火；像素鸟扇翅穿管，控制台均无报错。
+- **规则层**（临时校验工程，直接引用引擎源码）：贪吃蛇 27 + 方块坠落 37 + 数字合并 30 + 打砖块 31 + 扫雷 29 + 切水果 27 + 泡泡龙 29 + 小蜜蜂 27 + 像素鸟 23 + 坦克大战 27 + 乒乓 28 项断言全部通过。乒乓覆盖开球蓄力、挡板上限夹紧、指针瞄准靠拢、接球反弹与提速、球不出上下边界、失分归属、7 分制结束与胜负标记、暂停冻结、纪录只升不降、重开归零。
+- **构建**：`dotnet build net-game.slnx` 0 警告 0 错误，十二个应用均产出 `bin/Debug/net11.0/wwwroot`，共享资源位于 `_content/NetGame.Shared/`。
+- **浏览器实测**：桌面（5200）图标分别跳到 5201/5202/5203/5205/5206/5207/5208/5209/5210/5211/5212，图标由 `GameCatalog` + `AppIcon` 渲染，11 个都正常；重构后再验证贪吃蛇、打砖块、切水果、坦克大战：顶部栏统计、开始浮层按钮、点击进入对局都正常，控制台无报错；游戏页「← 桌面」可返回；扫雷 9×9 棋盘、右键插旗、切中级；切水果挥砍计分；泡泡龙瞄准发射；小蜜蜂移动开火；像素鸟扇翅穿管，控制台均无报错。
