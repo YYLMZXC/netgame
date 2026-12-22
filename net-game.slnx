@@ -1,5 +1,6 @@
 <Solution>
   <Folder Name="/src/">
+    <Project Path="src/NetGame.Breakout/NetGame.Breakout.csproj" />
     <Project Path="src/NetGame.Desktop/NetGame.Desktop.csproj" />
     <Project Path="src/NetGame.Game2048/NetGame.Game2048.csproj" />
     <Project Path="src/NetGame.Snake/NetGame.Snake.csproj" />
