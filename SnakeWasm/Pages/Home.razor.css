@@ -1,0 +1,194 @@
+.desktop {
+    position: relative;
+    min-height: 100vh;
+    display: flex;
+    flex-direction: column;
+    padding: 20px 22px 26px;
+    box-sizing: border-box;
+    overflow: hidden;
+}
+
+.desktop::before {
+    content: '';
+    position: absolute;
+    inset: 0;
+    background-image:
+        linear-gradient(rgba(94, 234, 212, 0.05) 1px, transparent 1px),
+        linear-gradient(90deg, rgba(94, 234, 212, 0.05) 1px, transparent 1px);
+    background-size: 46px 46px;
+    -webkit-mask-image: radial-gradient(circle at 50% 32%, #000 22%, transparent 72%);
+    mask-image: radial-gradient(circle at 50% 32%, #000 22%, transparent 72%);
+    pointer-events: none;
+}
+
+.status-bar {
+    position: relative;
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 12px;
+    font-size: 12px;
+    color: var(--muted);
+    letter-spacing: 0.1em;
+}
+
+.status-left {
+    display: flex;
+    align-items: center;
+    gap: 8px;
+}
+
+.status-dot {
+    width: 8px;
+    height: 8px;
+    border-radius: 50%;
+    background: var(--accent);
+    box-shadow: 0 0 12px rgba(94, 234, 212, 0.9);
+}
+
+.status-title {
+    color: var(--text);
+    font-size: 13px;
+    letter-spacing: 0.14em;
+}
+
+.status-meta {
+    padding: 2px 8px;
+    border-radius: 999px;
+    border: 1px solid var(--border);
+    font-size: 10px;
+}
+
+.status-clock {
+    font-size: 15px;
+    color: var(--text);
+    font-variant-numeric: tabular-nums;
+}
+
+.apps {
+    position: relative;
+    flex: 1;
+    display: grid;
+    grid-template-columns: repeat(4, minmax(0, 1fr));
+    gap: 30px 22px;
+    align-content: center;
+    width: 100%;
+    max-width: 540px;
+    margin: 0 auto;
+}
+
+.app {
+    display: flex;
+    flex-direction: column;
+    align-items: center;
+    gap: 8px;
+    text-decoration: none;
+    color: inherit;
+    cursor: pointer;
+}
+
+.app-icon {
+    width: 84px;
+    height: 84px;
+    border-radius: 24px;
+    display: grid;
+    place-items: center;
+    background: linear-gradient(160deg, rgba(94, 234, 212, 0.16), rgba(56, 189, 248, 0.1));
+    border: 1px solid rgba(94, 234, 212, 0.22);
+    box-shadow: 0 12px 28px rgba(2, 10, 22, 0.6);
+    transition: transform 0.18s ease, box-shadow 0.22s ease, border-color 0.18s ease;
+}
+
+.app:hover .app-icon {
+    transform: translateY(-5px) scale(1.04);
+    border-color: rgba(94, 234, 212, 0.5);
+    box-shadow: 0 18px 36px rgba(45, 212, 191, 0.3);
+}
+
+.app:active .app-icon {
+    transform: translateY(-1px) scale(0.98);
+}
+
+.app-icon svg {
+    width: 46px;
+    height: 46px;
+}
+
+.app-name {
+    font-size: 12px;
+    white-space: nowrap;
+    color: var(--text);
+}
+
+.app-tag {
+    font-size: 10px;
+    letter-spacing: 0.12em;
+    color: var(--muted);
+}
+
+.app.is-soon {
+    cursor: default;
+    opacity: 0.5;
+}
+
+.app-icon-soon {
+    font-size: 26px;
+    color: var(--muted);
+    border-style: dashed;
+    background: rgba(12, 20, 35, 0.5);
+    box-shadow: none;
+}
+
+.app.is-soon:hover .app-icon {
+    transform: none;
+    border-color: rgba(94, 234, 212, 0.22);
+    box-shadow: none;
+}
+
+.dock {
+    position: relative;
+    display: flex;
+    flex-direction: column;
+    align-items: center;
+    gap: 4px;
+    padding-top: 18px;
+}
+
+.dock-hint {
+    font-size: 12px;
+    letter-spacing: 0.08em;
+    color: var(--text);
+}
+
+.dock-sub {
+    font-size: 11px;
+    color: var(--muted);
+    text-align: center;
+}
+
+@media (max-width: 620px) {
+    .desktop {
+        padding: 16px 16px 22px;
+    }
+
+    .apps {
+        grid-template-columns: repeat(3, minmax(0, 1fr));
+        gap: 24px 12px;
+        margin-top: 30px;
+    }
+
+    .app-icon {
+        width: 68px;
+        height: 68px;
+        border-radius: 20px;
+    }
+
+    .app-icon svg {
+        width: 40px;
+        height: 40px;
+    }
+
+    .status-meta {
+        display: none;
+    }
+}
