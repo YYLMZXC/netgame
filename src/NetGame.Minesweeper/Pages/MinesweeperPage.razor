@@ -1,0 +1,347 @@
+@using NetGame.Minesweeper.Game
+@inject IJSRuntime JS
+@implements IAsyncDisposable
+
+<PageTitle>霓虹扫雷 · C# 11 + WebAssembly</PageTitle>
+
+<main class="game">
+    <header class="topbar">
+        <a class="topbar-back" href="http://localhost:5200/">← 桌面</a>
+        <h1>霓虹扫雷</h1>
+        <div class="stats">
+            <div class="stat">
+                <span class="stat-label">剩余雷</span>
+                <span class="stat-value">@_game.RemainingMines</span>
+            </div>
+            <div class="stat">
+                <span class="stat-label">时间</span>
+                <span class="stat-value">@_game.TimeSeconds</span>
+            </div>
+            <div class="stat">
+                <span class="stat-label">最佳</span>
+                <span class="stat-value">@(_currentBest > 0 ? _currentBest + "s" : "—")</span>
+            </div>
+            <div class="stat">
+                <span class="stat-label">规模</span>
+                <span class="stat-value">@_game.Columns×@_game.Rows</span>
+            </div>
+        </div>
+    </header>
+
+    <section class="board">
+        <canvas class="board-canvas" @ref="_canvasRef"></canvas>
+
+        @if (_game.Status == GameStatus.Ready)
+        {
+            <div class="overlay">
+                <p class="overlay-title">霓虹扫雷</p>
+                <p class="overlay-text">空格 / 数字提示周围雷数 · 点击揭开 · 右键或长按插旗 · 首点必安全 · 揭开全部安全格获胜</p>
+                <button type="button" class="action" @onclick="StartNewGame">开始游戏</button>
+            </div>
+        }
+        else if (_game.Status == GameStatus.Won)
+        {
+            <div class="overlay">
+                <p class="overlay-title">排雷完成</p>
+                <p class="overlay-text">
+                    用时 <strong>@_game.TimeSeconds</strong> 秒 · 最佳 <strong>@_currentBest</strong> 秒
+                    @if (_isNewRecord)
+                    {
+                        <span class="record">刷新纪录！</span>
+                    }
+                </p>
+                <button type="button" class="action" @onclick="StartNewGame">再来一局</button>
+            </div>
+        }
+        else if (_game.Status == GameStatus.Lost)
+        {
+            <div class="overlay is-over">
+                <p class="overlay-title">踩到雷了</p>
+                <p class="overlay-text">用时 <strong>@_game.TimeSeconds</strong> 秒 · 最佳 <strong>@(_currentBest > 0 ? _currentBest + " 秒" : "暂无")</strong></p>
+                <button type="button" class="action" @onclick="StartNewGame">再来一局</button>
+            </div>
+        }
+    </section>
+
+    <footer class="game-footer">
+        <p class="hint">点击揭开 · 右键 / 长按插旗 · 首点必安全 · 手机可长按插旗</p>
+        <div class="pad">
+            <button type="button" class="pad-key @(_game.Difficulty == Difficulty.Beginner ? "is-active" : "")" @onclick="() => SetDifficulty(Difficulty.Beginner)">初级</button>
+            <button type="button" class="pad-key @(_game.Difficulty == Difficulty.Intermediate ? "is-active" : "")" @onclick="() => SetDifficulty(Difficulty.Intermediate)">中级</button>
+            <button type="button" class="pad-key pad-restart" @onclick="StartNewGame">重开</button>
+        </div>
+    </footer>
+</main>
+
+@code {
+    private readonly MinesweeperGame _game = new();
+
+    private ElementReference _canvasRef;
+    private IJSObjectReference? _module;
+    private DotNetObjectReference<MinesweeperPage>? _selfReference;
+
+    private double _lastTimestamp;
+    private bool _initialized;
+    private bool _isNewRecord;
+
+    private int _bestBeginner;
+    private int _bestIntermediate;
+    private int _currentBest;
+
+    private int _hudRemaining = -1;
+    private int _hudTime = -1;
+    private int _hudBest = -1;
+    private int _hudColumns = -1;
+    private GameStatus _hudStatus = (GameStatus)(-1);
+    private Difficulty _hudDifficulty = (Difficulty)(-1);
+
+    protected override async Task OnAfterRenderAsync(bool firstRender)
+    {
+        if (!firstRender || _initialized)
+        {
+            return;
+        }
+
+        _initialized = true;
+        _selfReference = DotNetObjectReference.Create(this);
+
+        try
+        {
+            _module = await JS.InvokeAsync<IJSObjectReference>("import", "./js/minesweeper.js");
+
+            _bestBeginner = await _module.InvokeAsync<int>("loadBest", "beginner");
+            _bestIntermediate = await _module.InvokeAsync<int>("loadBest", "intermediate");
+            _currentBest = BestForDifficulty(_game.Difficulty);
+
+            await _module.InvokeVoidAsync("init", _canvasRef, _selfReference);
+        }
+        catch (JSException)
+        {
+            // 渲染脚本加载失败时保持界面可用。
+        }
+
+        SyncHud();
+    }
+
+    [JSInvokable]
+    public object OnFrame(double timestamp)
+    {
+        double delta = _lastTimestamp == 0 ? 0 : timestamp - _lastTimestamp;
+        _lastTimestamp = timestamp;
+        _game.Update(Math.Min(delta, 100) / 1000.0);
+
+        SyncHud();
+        return BuildFrame();
+    }
+
+    [JSInvokable]
+    public object OnReveal(int column, int row)
+    {
+        RevealResult result = _game.Reveal(column, row);
+        switch (result)
+        {
+            case RevealResult.Revealed:
+                PlaySound("reveal");
+                break;
+            case RevealResult.Lost:
+                PlaySound("lose");
+                break;
+            case RevealResult.Won:
+                FinishWin();
+                break;
+        }
+
+        if (result != RevealResult.Idle)
+        {
+            SyncHud();
+        }
+
+        return BuildFrame();
+    }
+
+    [JSInvokable]
+    public object OnFlag(int column, int row)
+    {
+        if (_game.ToggleFlag(column, row))
+        {
+            PlaySound("flag");
+            SyncHud();
+        }
+
+        return BuildFrame();
+    }
+
+    [JSInvokable]
+    public void OnCommand(string command)
+    {
+        switch (command)
+        {
+            case "start":
+                StartNewGame();
+                break;
+            case "beginner":
+                SetDifficulty(Difficulty.Beginner);
+                break;
+            case "intermediate":
+                SetDifficulty(Difficulty.Intermediate);
+                break;
+        }
+    }
+
+    private void StartNewGame()
+    {
+        _game.Start(_game.Difficulty);
+        _isNewRecord = false;
+        _currentBest = BestForDifficulty(_game.Difficulty);
+        SyncHud();
+    }
+
+    private void SetDifficulty(Difficulty difficulty)
+    {
+        _game.Reset(difficulty);
+        _isNewRecord = false;
+        _currentBest = BestForDifficulty(difficulty);
+        SyncHud();
+    }
+
+    private int BestForDifficulty(Difficulty difficulty)
+    {
+        return difficulty == Difficulty.Beginner ? _bestBeginner : _bestIntermediate;
+    }
+
+    private void FinishWin()
+    {
+        PlaySound("win");
+
+        int seconds = Math.Max(1, _game.TimeSeconds);
+        int best = BestForDifficulty(_game.Difficulty);
+        if (best <= 0 || seconds < best)
+        {
+            _isNewRecord = true;
+            if (_game.Difficulty == Difficulty.Beginner)
+            {
+                _bestBeginner = seconds;
+            }
+            else
+            {
+                _bestIntermediate = seconds;
+            }
+
+            _currentBest = seconds;
+            _ = PersistBestAsync(_game.Difficulty, seconds);
+        }
+        else
+        {
+            _isNewRecord = false;
+            _currentBest = best;
+        }
+    }
+
+    private object BuildFrame()
+    {
+        int columns = _game.Columns;
+        int rows = _game.Rows;
+        int[] cells = new int[columns * rows];
+        for (int row = 0; row < rows; row++)
+        {
+            for (int column = 0; column < columns; column++)
+            {
+                cells[row * columns + column] = _game.GetCellView(column, row);
+            }
+        }
+
+        return new
+        {
+            columns,
+            rows,
+            cell = 24,
+            status = _game.Status.ToString().ToLowerInvariant(),
+            cells
+        };
+    }
+
+    private void SyncHud()
+    {
+        if (_hudRemaining == _game.RemainingMines
+            && _hudTime == _game.TimeSeconds
+            && _hudBest == _currentBest
+            && _hudColumns == _game.Columns
+            && _hudStatus == _game.Status
+            && _hudDifficulty == _game.Difficulty)
+        {
+            return;
+        }
+
+        _hudRemaining = _game.RemainingMines;
+        _hudTime = _game.TimeSeconds;
+        _hudBest = _currentBest;
+        _hudColumns = _game.Columns;
+        _hudStatus = _game.Status;
+        _hudDifficulty = _game.Difficulty;
+
+        StateHasChanged();
+    }
+
+    private void PlaySound(string kind)
+    {
+        IJSObjectReference? module = _module;
+        if (module is null)
+        {
+            return;
+        }
+
+        _ = InvokeSoundAsync(module, kind);
+    }
+
+    private static async Task InvokeSoundAsync(IJSObjectReference module, string kind)
+    {
+        try
+        {
+            await module.InvokeVoidAsync("playSound", kind);
+        }
+        catch (JSDisconnectedException)
+        {
+            // 页面已卸载，忽略。
+        }
+    }
+
+    private async Task PersistBestAsync(Difficulty difficulty, int seconds)
+    {
+        IJSObjectReference? module = _module;
+        if (module is null)
+        {
+            return;
+        }
+
+        try
+        {
+            string key = difficulty == Difficulty.Beginner ? "beginner" : "intermediate";
+            await module.InvokeVoidAsync("saveBest", key, seconds);
+        }
+        catch (JSDisconnectedException)
+        {
+            // 页面已卸载，忽略。
+        }
+    }
+
+    public async ValueTask DisposeAsync()
+    {
+        IJSObjectReference? module = _module;
+        _module = null;
+
+        if (module is not null)
+        {
+            try
+            {
+                await module.InvokeVoidAsync("dispose");
+                await module.DisposeAsync();
+            }
+            catch (JSDisconnectedException)
+            {
+                // 页面已卸载，忽略。
+            }
+        }
+
+        _selfReference?.Dispose();
+    }
+}
