@@ -1,0 +1,386 @@
+@using NetGame.Game2048.Game
+@inject IJSRuntime JS
+@implements IAsyncDisposable
+
+<PageTitle>数字合并 · C# 11 + WebAssembly</PageTitle>
+
+<main class="game">
+    <header class="topbar">
+        <a class="topbar-back" href="http://localhost:5200/">← 桌面</a>
+        <h1>数字合并</h1>
+        <div class="stats">
+            <div class="stat">
+                <span class="stat-label">得分</span>
+                <span class="stat-value">@_game.Score</span>
+            </div>
+            <div class="stat">
+                <span class="stat-label">最高分</span>
+                <span class="stat-value">@_game.HighScore</span>
+            </div>
+            <div class="stat">
+                <span class="stat-label">最大方块</span>
+                <span class="stat-value">@(_game.BestTile == 0 ? "—" : _game.BestTile.ToString())</span>
+            </div>
+            <div class="stat">
+                <span class="stat-label">步数</span>
+                <span class="stat-value">@_game.Moves</span>
+            </div>
+        </div>
+    </header>
+
+    <section class="board">
+        <canvas class="board-canvas" @ref="_canvasRef"></canvas>
+
+        @if (_game.Status == GameStatus.Ready)
+        {
+            <div class="overlay">
+                <p class="overlay-title">数字合并</p>
+                <p class="overlay-text">← → ↑ ↓ / WASD 滑动棋盘 · 相同数字相撞会翻倍 · 合成 2048 即达成</p>
+                <button type="button" class="action" @onclick="StartNewGame">开始游戏</button>
+            </div>
+        }
+        else if (_game.ShowWin)
+        {
+            <div class="overlay">
+                <p class="overlay-title">达成 2048</p>
+                <p class="overlay-text">
+                    本局得分 <strong>@_game.Score</strong> · 共 <strong>@_game.Moves</strong> 步
+                </p>
+                <button type="button" class="action" @onclick="ContinueAfterWin">继续挑战</button>
+            </div>
+        }
+        else if (_game.Status == GameStatus.Paused)
+        {
+            <div class="overlay">
+                <p class="overlay-title">已暂停</p>
+                <p class="overlay-text">当前得分 @_game.Score · 最大方块 @_game.BestTile</p>
+                <button type="button" class="action" @onclick="ContinueGame">继续游戏</button>
+            </div>
+        }
+        else if (_game.Status == GameStatus.Over)
+        {
+            <div class="overlay is-over">
+                <p class="overlay-title">无法再合并</p>
+                <p class="overlay-text">
+                    本局得分 <strong>@_game.Score</strong> · 最高分 <strong>@_game.HighScore</strong> · 最大方块 <strong>@_game.BestTile</strong>
+                    @if (_isNewRecord)
+                    {
+                        <span class="record">刷新纪录！</span>
+                    }
+                </p>
+                <button type="button" class="action" @onclick="StartNewGame">再来一局</button>
+            </div>
+        }
+    </section>
+
+    <footer class="game-footer">
+        <p class="hint">方向键 / WASD 滑动 · P 暂停 · R 重新开始 · 手机可直接滑动棋盘</p>
+        <div class="pad">
+            <button type="button" class="pad-key pad-up" @onclick="() => Slide(SlideDirection.Up)" aria-label="上滑">▲</button>
+            <button type="button" class="pad-key pad-left" @onclick="() => Slide(SlideDirection.Left)" aria-label="左滑">◀</button>
+            <button type="button" class="pad-key pad-pause" @onclick="TogglePause" aria-label="暂停">II</button>
+            <button type="button" class="pad-key pad-right" @onclick="() => Slide(SlideDirection.Right)" aria-label="右滑">▶</button>
+            <button type="button" class="pad-key pad-down" @onclick="() => Slide(SlideDirection.Down)" aria-label="下滑">▼</button>
+        </div>
+    </footer>
+</main>
+
+@code {
+    private readonly Game2048 _game = new();
+    private readonly List<int> _cellBuffer = new();
+
+    private ElementReference _canvasRef;
+    private IJSObjectReference? _module;
+    private DotNetObjectReference<Game2048Page>? _selfReference;
+
+    private bool _isNewRecord;
+    private bool _initialized;
+
+    private int _hudScore = -1;
+    private int _hudHighScore = -1;
+    private int _hudBestTile = -1;
+    private int _hudMoves = -1;
+    private GameStatus _hudStatus = (GameStatus)(-1);
+    private bool _hudShowWin;
+
+    protected override async Task OnAfterRenderAsync(bool firstRender)
+    {
+        if (!firstRender || _initialized)
+        {
+            return;
+        }
+
+        _initialized = true;
+        _selfReference = DotNetObjectReference.Create(this);
+
+        try
+        {
+            _module = await JS.InvokeAsync<IJSObjectReference>("import", "./js/game2048.js");
+
+            int storedHighScore = await _module.InvokeAsync<int>("loadHighScore");
+            _game.SetHighScore(storedHighScore);
+
+            await _module.InvokeVoidAsync("init", _canvasRef, _selfReference);
+            await _module.InvokeVoidAsync("render", BuildFrame());
+        }
+        catch (JSException)
+        {
+            // 渲染脚本加载失败时保持界面可用。
+        }
+
+        SyncHud();
+    }
+
+    [JSInvokable]
+    public object OnCommand(string command)
+    {
+        switch (command)
+        {
+            case "up":
+                ApplySlide(SlideDirection.Up);
+                break;
+            case "down":
+                ApplySlide(SlideDirection.Down);
+                break;
+            case "left":
+                ApplySlide(SlideDirection.Left);
+                break;
+            case "right":
+                ApplySlide(SlideDirection.Right);
+                break;
+            case "pause":
+                TogglePause();
+                break;
+            case "start":
+                StartNewGame();
+                break;
+            case "continue":
+                ContinueAfterWin();
+                break;
+            case "auto-pause":
+                if (_game.Status == GameStatus.Running)
+                {
+                    TogglePause();
+                }
+
+                break;
+        }
+
+        SyncHud();
+        return BuildFrame();
+    }
+
+    private void ApplySlide(SlideDirection direction)
+    {
+        if (_game.Status == GameStatus.Ready)
+        {
+            StartNewGame();
+        }
+
+        if (_game.Status != GameStatus.Running || _game.ShowWin)
+        {
+            return;
+        }
+
+        MoveOutcome outcome = _game.Move(direction);
+        switch (outcome)
+        {
+            case MoveOutcome.Moved:
+                PlaySound("move");
+                break;
+            case MoveOutcome.Merged:
+                PlaySound("merge");
+                break;
+            case MoveOutcome.Won:
+                PlaySound("win");
+                break;
+            case MoveOutcome.Over:
+                PlaySound("over");
+                break;
+        }
+    }
+
+    private void Slide(SlideDirection direction)
+    {
+        ApplySlide(direction);
+        Refresh();
+    }
+
+    private void StartNewGame()
+    {
+        _game.Start();
+        _isNewRecord = false;
+    }
+
+    private void ContinueAfterWin()
+    {
+        _game.ContinueAfterWin();
+    }
+
+    private void ContinueGame()
+    {
+        if (_game.Status == GameStatus.Paused)
+        {
+            _game.TogglePause();
+        }
+    }
+
+    private void TogglePause()
+    {
+        if (_game.ShowWin)
+        {
+            return;
+        }
+
+        if (_game.Status == GameStatus.Ready || _game.Status == GameStatus.Over)
+        {
+            StartNewGame();
+            return;
+        }
+
+        _game.TogglePause();
+    }
+
+    private void Refresh()
+    {
+        SyncHud();
+
+        IJSObjectReference? module = _module;
+        if (module is null)
+        {
+            return;
+        }
+
+        _ = RenderCanvasAsync(module);
+    }
+
+    private async Task RenderCanvasAsync(IJSObjectReference module)
+    {
+        try
+        {
+            await module.InvokeVoidAsync("render", BuildFrame());
+        }
+        catch (JSDisconnectedException)
+        {
+            // 页面已卸载，忽略。
+        }
+    }
+
+    private object BuildFrame()
+    {
+        _cellBuffer.Clear();
+        for (int column = 0; column < Game2048.Size; column++)
+        {
+            for (int row = 0; row < Game2048.Size; row++)
+            {
+                int value = _game.GetCell(column, row);
+                if (value == 0)
+                {
+                    continue;
+                }
+
+                _cellBuffer.Add(column);
+                _cellBuffer.Add(row);
+                _cellBuffer.Add(value);
+            }
+        }
+
+        return new
+        {
+            size = Game2048.Size,
+            cells = _cellBuffer,
+            status = _game.Status.ToString().ToLowerInvariant()
+        };
+    }
+
+    private void SyncHud()
+    {
+        if (_hudScore == _game.Score
+            && _hudHighScore == _game.HighScore
+            && _hudBestTile == _game.BestTile
+            && _hudMoves == _game.Moves
+            && _hudStatus == _game.Status
+            && _hudShowWin == _game.ShowWin)
+        {
+            return;
+        }
+
+        bool finished = _game.Status == GameStatus.Over && _hudStatus != GameStatus.Over;
+        if (finished)
+        {
+            _isNewRecord = _game.Score > 0 && _game.Score >= _game.HighScore;
+            _ = PersistHighScoreAsync();
+        }
+
+        _hudScore = _game.Score;
+        _hudHighScore = _game.HighScore;
+        _hudBestTile = _game.BestTile;
+        _hudMoves = _game.Moves;
+        _hudStatus = _game.Status;
+        _hudShowWin = _game.ShowWin;
+
+        StateHasChanged();
+    }
+
+    private void PlaySound(string kind)
+    {
+        IJSObjectReference? module = _module;
+        if (module is null)
+        {
+            return;
+        }
+
+        _ = InvokeSoundAsync(module, kind);
+    }
+
+    private static async Task InvokeSoundAsync(IJSObjectReference module, string kind)
+    {
+        try
+        {
+            await module.InvokeVoidAsync("playSound", kind);
+        }
+        catch (JSDisconnectedException)
+        {
+            // 页面已卸载，忽略。
+        }
+    }
+
+    private async Task PersistHighScoreAsync()
+    {
+        IJSObjectReference? module = _module;
+        if (module is null)
+        {
+            return;
+        }
+
+        try
+        {
+            await module.InvokeVoidAsync("saveHighScore", _game.HighScore);
+        }
+        catch (JSDisconnectedException)
+        {
+            // 页面已卸载，忽略。
+        }
+    }
+
+    public async ValueTask DisposeAsync()
+    {
+        IJSObjectReference? module = _module;
+        _module = null;
+
+        if (module is not null)
+        {
+            try
+            {
+                await module.InvokeVoidAsync("dispose");
+                await module.DisposeAsync();
+            }
+            catch (JSDisconnectedException)
+            {
+                // 页面已卸载，忽略。
+            }
+        }
+
+        _selfReference?.Dispose();
+    }
+}
