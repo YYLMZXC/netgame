@@ -23,5 +23,6 @@ public static class GameCatalog
         new("像素坦克大战", "Tank", 5211, "tank"),
         new("霓虹乒乓", "Pong", 5212, "pong"),
         new("霓虹推箱子", "Sokoban", 5213, "sokoban"),
+        new("霓虹吃豆人", "Pac-Man", 5214, "pac"),
     };
 }

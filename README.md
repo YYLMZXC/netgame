@@ -1,6 +1,6 @@
 # 霓虹游戏桌面 · C# 11 + WebAssembly
 
-十二个**互相独立**的 Blazor WebAssembly 应用：一个仿手机桌面的启动器，加上十二款各自可单独运行、单独部署的游戏。
+十三个**互相独立**的 Blazor WebAssembly 应用：一个仿手机桌面的启动器，加上十三款各自可单独运行、单独部署的游戏。
 
 | 项目 | 开发端口 | 作用 |
 | --- | --- | --- |
@@ -17,14 +17,15 @@
 | `src/NetGame.Tank` | 5211 | 像素坦克大战（自带规则引擎、渲染脚本、样式） |
 | `src/NetGame.Pong` | 5212 | 霓虹乒乓（自带规则引擎、渲染脚本、样式） |
 | `src/NetGame.Sokoban` | 5213 | 霓虹推箱子（自带规则引擎、渲染脚本、样式） |
+| `src/NetGame.Pac` | 5214 | 霓虹吃豆人（自带规则引擎、渲染脚本、样式） |
 | `src/NetGame.Shared` | — | 共享外壳：主题 CSS、顶部栏/浮层组件、存档与音效 JS 工具 |
 
-所有游戏规则都用 **C# 11** 编写并编译成 WebAssembly 在浏览器里跑，画面通过 Blazor JS 互操作绘制到 Canvas。十二个引擎都不引用任何浏览器 API，可以脱离 WASM 在普通 .NET 里运行与测试。
+所有游戏规则都用 **C# 11** 编写并编译成 WebAssembly 在浏览器里跑，画面通过 Blazor JS 互操作绘制到 Canvas。十三个引擎都不引用任何浏览器 API，可以脱离 WASM 在普通 .NET 里运行与测试。
 
 ## 解耦说明
 
 - **共享外壳，不共享规则**：`NetGame.Shared` 是 Razor 类库，只提供主题样式、`GameHeader`/`GameOverlay` 组件和公共 JS（编号存档、滑音音效）。它不包含任何游戏逻辑，游戏项目引用它只为了少写重复的壳。
-- **游戏之间互不引用**：十二款游戏彼此没有 ProjectReference，各自拥有 `csproj`、`Program.cs`、`index.html`、`wwwroot`、`Game/` 与独立的渲染脚本，删掉任意一个不影响其余项目。
+- **游戏之间互不引用**：十三款游戏彼此没有 ProjectReference，各自拥有 `csproj`、`Program.cs`、`index.html`、`wwwroot`、`Game/` 与独立的渲染脚本，删掉任意一个不影响其余项目。
 - **规则内聚**：每个游戏的引擎放在自己的 `Game/` 目录里，零浏览器依赖，可以脱离 WASM 在普通 .NET 里做断言测试。
 - **桌面数据驱动**：游戏清单集中在 `GameCatalog.cs`（名称、标签、端口、图标键），图标由 `AppIcon` 组件按 key 渲染；新增游戏只改清单一行并加一个图标分支。
 - **仍可独立发布**：共享库随项目一起编译，每个游戏依然能单独 `dotnet publish` 成静态站点。
@@ -47,6 +48,7 @@ dotnet run --project src/NetGame.Flappy      # http://localhost:5210
 dotnet run --project src/NetGame.Tank        # http://localhost:5211
 dotnet run --project src/NetGame.Pong        # http://localhost:5212
 dotnet run --project src/NetGame.Sokoban     # http://localhost:5213
+dotnet run --project src/NetGame.Pac         # http://localhost:5214
 ```
 
 单独只想玩某一款时，直接开对应端口即可，不依赖桌面应用。
@@ -198,7 +200,18 @@ dotnet build net-game.slnx
 | `N` | 过关后进入下一关 |
 | 棋盘上滑动 | 手机端滑动同样可以移动 |
 
-十二款游戏都有屏幕按钮，手机可直接玩；最高分与最佳成绩各自保存在浏览器 `localStorage`。
+### 霓虹吃豆人（5214）
+
+19×15 的霓虹迷宫，140 颗豆子吃光即过关；四只幽灵分别用「直追、前方四点、包抄、巡逻」四种策略，每 7 秒追猎后转入 6 秒回窝休整；吃掉能量豆进入 7 秒追猎反转，连吃幽灵 200/400/800/1600 分。3 条命，掉命后幽灵回角落重新开始。
+
+| 输入 | 行为 |
+| --- | --- |
+| `↑ ↓ ← →` / `W A S D` | 转向（到格子中心生效，反向可立即掉头） |
+| `P` / `Esc` | 暂停 / 继续 |
+| `Enter` / `R` | 开始或重新开始 |
+| 棋盘上滑动 | 手机端滑动转向 |
+
+十三款游戏都有屏幕按钮，手机可直接玩；最高分与最佳成绩各自保存在浏览器 `localStorage`。
 
 ## 目录结构
 
@@ -218,6 +231,7 @@ net-game.slnx                     # 十二个项目组成的解决方案
 ├── Tank-Run.run.xml              # 运行坦克大战
 ├── Pong-Run.run.xml              # 运行乒乓
 ├── Sokoban-Run.run.xml           # 运行推箱子
+├── Pac-Run.run.xml               # 运行吃豆人
 └── SnakeWasm-Build.run.xml       # 编译整个解决方案
 src/
 ├── NetGame.Shared/               # 共享 Razor 类库（无游戏规则）
@@ -296,17 +310,23 @@ src/
     │   └── PongGame.cs           # 挡板移动、球反弹与加速、电脑 AI、7 分制
     ├── Pages/PongPage.razor(.css)    # 页面、HUD、覆盖层、上下移动按钮
     └── wwwroot/js/pong.js        # 球场、球轨迹、比分绘制、指针瞄准、存档、音效
-└── NetGame.Sokoban/              # 推箱子应用
+├── NetGame.Sokoban/              # 推箱子应用
     ├── Game/                     # 纯 C# 规则引擎
     │   ├── SokobanTypes.cs       # GameStatus / MoveDirection / Cell
     │   └── SokobanGame.cs        # 六关地图、推动判定、撤销历史、最少步数
     ├── Pages/SokobanPage.razor(.css)  # 页面、HUD、覆盖层、方向按钮
     └── wwwroot/js/sokoban.js     # 格子/箱子/目标点绘制、键盘与滑动、存档、音效
+└── NetGame.Pac/                  # 吃豆人应用
+    ├── Game/                     # 纯 C# 规则引擎
+    │   ├── PacTypes.cs           # GameStatus / Direction / GhostKind / Actor / Ghost
+    │   └── PacGame.cs            # 迷宫、吃豆、四种幽灵 AI、追猎模式、关卡推进
+    ├── Pages/PacPage.razor(.css) # 页面、HUD、覆盖层、方向按钮
+    └── wwwroot/js/pac.js         # 迷宫/豆子/幽灵绘制、键盘与滑动、存档、音效
 ```
 
 ## 架构要点
 
-1. **规则与渲染分离**：`SnakeGame` / `TetrisGame` / `Game2048` / `BreakoutGame` / `MinesweeperGame` / `SlicerGame` / `BubbleGame` / `GalaxianGame` / `FlappyGame` / `TankGame` / `PongGame` / `SokobanGame` 只暴露状态与命令（`Start`、`Step`、`MoveLeft`、`Rotate`、`Move`、`Launch`、`Reveal`、`Slice`、`Shoot`、`Flap`、`TogglePause` 等），不引用 JS、DOM 或 Blazor。
+1. **规则与渲染分离**：`SnakeGame` / `TetrisGame` / `Game2048` / `BreakoutGame` / `MinesweeperGame` / `SlicerGame` / `BubbleGame` / `GalaxianGame` / `FlappyGame` / `TankGame` / `PongGame` / `SokobanGame` / `PacGame` 只暴露状态与命令（`Start`、`Step`、`MoveLeft`、`Rotate`、`Move`、`Launch`、`Reveal`、`Slice`、`Shoot`、`Flap`、`TogglePause` 等），不引用 JS、DOM 或 Blazor。
 2. **单次互操作往返**：动作类游戏每帧给 JS 一份渲染数据，JS 调用 `OnFrame(timestamp)` 后直接用返回值绘制，避免每帧多次跨语言调用；方块坠落还复用同一帧数据画 NEXT 预览。数字合并没有计时循环，只在开局与每次滑动时往返一次。
 3. **固定步长累加器**：贪吃蛇、方块坠落、打砖块以固定步长累加真实时间，单帧最多补偿 100~250ms，掉帧或切回页面时不会瞬移。
 4. **输入与 UI 节流**：键盘/触摸在 JS 侧采集后转成命令字符串或按键位掩码交给 C#；HUD 只在分数、最高分、等级/生命、状态变化时 `StateHasChanged`，其余帧只画 Canvas。
@@ -322,9 +342,10 @@ src/
 14. **坦克的格子判定**：坦克按轴对齐移动，落位前把 26px 方形覆盖到的格子全部检查一遍，砖墙可被炮弹打穿、钢墙只挡弹；基地有 3 点防护，基地被摧毁或生命耗尽即结束；敌人只在基本对准玩家、贴近基地或偶发盲射时开火，避免开局乱轰。
 15. **乒乓的反弹与瞄准**：球按 5px 一步拆分推进防穿模，撞板时用「落点相对挡板中心」的偏移换算反弹角，每接一球提速并封顶；鼠标瞄准映射成挡板目标位，键盘上下键直接给方向，两种输入都由引擎按最大速度限速。电脑挡板每球带随机误差，速度低于球速上限，所以多拍之后必然出现空档。
 16. **推箱子的一次交互**：移动、推动、撤销全部由引擎的历史栈驱动，撤销同时回退步数与推动次数；过关判定只看箱子是否全部踩在目标点上，箱子的「就位」状态由目标点集合推导，不额外存状态。内置六关在提交前用广度优先搜索离线验证过都有解，最短分别 5 / 11 / 14 / 13 / 22 / 18 步。
-17. **生命周期管理**：`DotNetObjectReference`、`ResizeObserver`、键盘/指针监听在 `DisposeAsync` 与 JS `dispose()` 中成对释放；页面隐藏时自动暂停。
-18. **单页应用不带路由**：每个应用只有一个组件，`App.razor` 直接渲染页面组件，宿主 `index.html` 开启 SPA fallback 保证根路径可用。
-19. **共享外壳的边界**：主题样式、顶部栏、浮层、编号存档与滑音封装进 `NetGame.Shared`，游戏只保留自己的引擎、Canvas 渲染与关卡手感；共享库升级一次，十二款游戏同步生效。页面脚本通过 `/_content/NetGame.Shared/js/common.js` 引入公共工具，主题样式同样走 `_content` 静态资源，不再各自复制一份。
+17. **吃豆人的格子推进**：角色位置存成「所在格 + 前进方向的进度」，转向只在格子中心生效，反向则在当帧把进度翻成 `1 - p` 实现立即掉头，因此既不会卡进墙里也不会瞬移。幽灵每到一个格子就用「不回头 + 距离目标最近」挑方向，四种目标分别是玩家格、玩家前方四点、以玩家为轴心的镜像点、巡逻角落；每 7 秒追猎后自动切到 6 秒散步，避免四只幽灵一直贴着玩家。豆子集合只在数量变化时同步给 JS，逐帧只传动态坐标。
+18. **生命周期管理**：`DotNetObjectReference`、`ResizeObserver`、键盘/指针监听在 `DisposeAsync` 与 JS `dispose()` 中成对释放；页面隐藏时自动暂停。
+19. **单页应用不带路由**：每个应用只有一个组件，`App.razor` 直接渲染页面组件，宿主 `index.html` 开启 SPA fallback 保证根路径可用。
+20. **共享外壳的边界**：主题样式、顶部栏、浮层、编号存档与滑音封装进 `NetGame.Shared`，游戏只保留自己的引擎、Canvas 渲染与关卡手感；共享库升级一次，十三款游戏同步生效。页面脚本通过 `/_content/NetGame.Shared/js/common.js` 引入公共工具，主题样式同样走 `_content` 静态资源，不再各自复制一份。
 
 ## 构建与发布
 
@@ -344,12 +365,13 @@ dotnet publish src/NetGame.Flappy  -c Release -o publish/flappy
 dotnet publish src/NetGame.Tank    -c Release -o publish/tank
 dotnet publish src/NetGame.Pong    -c Release -o publish/pong
 dotnet publish src/NetGame.Sokoban -c Release -o publish/sokoban
+dotnet publish src/NetGame.Pac     -c Release -o publish/pac
 ```
 
 每个 `publish/*/wwwroot` 都可以单独部署到任意静态托管；部署到不同域名时，记得同步修改 `Home.razor` 里的跳转地址与各游戏页的「← 桌面」链接。若需要更快的启动速度，可安装 `wasm-tools` workload 后加 `-p RunAOTCompilation=true`。
 
 ## 已验证内容
 
-- **规则层**（临时校验工程，直接引用引擎源码）：贪吃蛇 27 + 方块坠落 37 + 数字合并 30 + 打砖块 31 + 扫雷 29 + 切水果 27 + 泡泡龙 29 + 小蜜蜂 27 + 像素鸟 23 + 坦克大战 27 + 乒乓 28 + 推箱子 75 项断言全部通过。乒乓覆盖开球蓄力、挡板上限夹紧、指针瞄准靠拢、接球反弹与提速、球不出上下边界、失分归属、7 分制结束与胜负标记、暂停冻结、纪录只升不降、重开归零；推箱子用广度优先搜索逐关验证有解并比对最短步数，另覆盖撞墙、箱子顶墙、撤销回退、过关判定、关卡推进与纪录规则。
-- **构建**：`dotnet build net-game.slnx` 0 警告 0 错误，十三个应用均产出 `bin/Debug/net11.0/wwwroot`，共享资源位于 `_content/NetGame.Shared/`。
-- **浏览器实测**：桌面（5200）图标分别跳到 5201/5202/5203/5205/5206/5207/5208/5209/5210/5211/5212/5213，图标由 `GameCatalog` + `AppIcon` 渲染，12 个都正常；重构后再验证贪吃蛇、打砖块、切水果、坦克大战：顶部栏统计、开始浮层按钮、点击进入对局都正常，控制台无报错；游戏页「← 桌面」可返回；扫雷 9×9 棋盘、右键插旗、切中级；切水果挥砍计分；泡泡龙瞄准发射；小蜜蜂移动开火；像素鸟扇翅穿管；乒乓开球与挡板跟随；推箱子格子渲染与方向键移动，控制台均无报错。
+- **规则层**（临时校验工程，直接引用引擎源码）：贪吃蛇 27 + 方块坠落 37 + 数字合并 30 + 打砖块 31 + 扫雷 29 + 切水果 27 + 泡泡龙 29 + 小蜜蜂 27 + 像素鸟 23 + 坦克大战 27 + 乒乓 28 + 推箱子 75 + 吃豆人 34 项断言全部通过。乒乓覆盖开球蓄力、挡板上限夹紧、指针瞄准靠拢、接球反弹与提速、球不出上下边界、失分归属、7 分制结束与胜负标记、暂停冻结、纪录只升不降、重开归零；推箱子用广度优先搜索逐关验证有解并比对最短步数，另覆盖撞墙、箱子顶墙、撤销回退、过关判定、关卡推进与纪录规则；吃豆人覆盖格子推进、撞墙停步、反向掉头、吃豆计分、能量豆触发追猎、幽灵追击与掉命复活、暂停冻结、吃光豆子过关、过关进下一关与最高分保护。
+- **构建**：`dotnet build net-game.slnx` 0 警告 0 错误，十四个应用均产出 `bin/Debug/net11.0/wwwroot`，共享资源位于 `_content/NetGame.Shared/`。
+- **浏览器实测**：桌面（5200）图标分别跳到 5201/5202/5203/5205/5206/5207/5208/5209/5210/5211/5212/5213/5214，图标由 `GameCatalog` + `AppIcon` 渲染，13 个都正常；重构后再验证贪吃蛇、打砖块、切水果、坦克大战：顶部栏统计、开始浮层按钮、点击进入对局都正常，控制台无报错；游戏页「← 桌面」可返回；扫雷 9×9 棋盘、右键插旗、切中级；切水果挥砍计分；泡泡龙瞄准发射；小蜜蜂移动开火；像素鸟扇翅穿管；乒乓开球与挡板跟随；推箱子格子渲染与方向键移动；吃豆人迷宫渲染、方向键移动与吃豆计分，控制台均无报错。
