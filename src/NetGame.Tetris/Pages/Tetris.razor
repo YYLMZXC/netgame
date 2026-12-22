@@ -1,0 +1,440 @@
+@using NetGame.Tetris.Game
+@inject IJSRuntime JS
+@implements IAsyncDisposable
+
+<PageTitle>方块坠落 · C# 11 + WebAssembly</PageTitle>
+
+<main class="game">
+    <header class="topbar">
+        <a class="topbar-back" href="http://localhost:5200/">← 桌面</a>
+        <h1>方块坠落</h1>
+        <div class="stats">
+            <div class="stat">
+                <span class="stat-label">得分</span>
+                <span class="stat-value">@_game.Score</span>
+            </div>
+            <div class="stat">
+                <span class="stat-label">最高分</span>
+                <span class="stat-value">@_game.HighScore</span>
+            </div>
+            <div class="stat">
+                <span class="stat-label">等级</span>
+                <span class="stat-value">Lv.@_game.Level</span>
+            </div>
+            <div class="stat">
+                <span class="stat-label">消行</span>
+                <span class="stat-value">@_game.Lines</span>
+            </div>
+        </div>
+    </header>
+
+    <section class="board">
+        <canvas class="board-canvas" @ref="_canvasRef"></canvas>
+
+        <div class="next-panel">
+            <span class="next-label">NEXT</span>
+            <canvas class="next-canvas" @ref="_nextCanvasRef"></canvas>
+        </div>
+
+        @if (_game.Status == GameStatus.Ready)
+        {
+            <div class="overlay">
+                <p class="overlay-title">方块坠落</p>
+                <p class="overlay-text">← → 移动 · ↑ 旋转 · ↓ 软降 · 空格硬降 · 消行得分并升级</p>
+                <button type="button" class="action" @onclick="StartNewGame">开始游戏</button>
+            </div>
+        }
+        else if (_game.Status == GameStatus.Paused)
+        {
+            <div class="overlay">
+                <p class="overlay-title">已暂停</p>
+                <p class="overlay-text">当前得分 @_game.Score · 已消 @_game.Lines 行</p>
+                <button type="button" class="action" @onclick="TogglePause">继续游戏</button>
+            </div>
+        }
+        else if (_game.Status == GameStatus.Over)
+        {
+            <div class="overlay is-over">
+                <p class="overlay-title">游戏结束</p>
+                <p class="overlay-text">
+                    本局得分 <strong>@_game.Score</strong> · 最高分 <strong>@_game.HighScore</strong> · 消行 <strong>@_game.Lines</strong>
+                    @if (_isNewRecord)
+                    {
+                        <span class="record">刷新纪录！</span>
+                    }
+                </p>
+                <button type="button" class="action" @onclick="StartNewGame">再来一局</button>
+            </div>
+        }
+    </section>
+
+    <footer class="game-footer">
+        <p class="hint">← → 移动 · ↑ 旋转 · Z 反转 · ↓ 软降 · 空格 硬降 · P 暂停 · 手机可滑动/点击棋盘</p>
+        <div class="pad">
+            <button type="button" class="pad-key" @onclick="MoveLeft" aria-label="左移">◀</button>
+            <button type="button" class="pad-key" @onclick="RotateClockwise" aria-label="旋转">↻</button>
+            <button type="button" class="pad-key" @onclick="MoveRight" aria-label="右移">▶</button>
+            <button type="button" class="pad-key" @onclick="SoftDrop" aria-label="软降">▼</button>
+            <button type="button" class="pad-key pad-drop" @onclick="HardDrop" aria-label="硬降">⤓</button>
+            <button type="button" class="pad-key" @onclick="TogglePause" aria-label="暂停">II</button>
+        </div>
+    </footer>
+</main>
+
+@code {
+    private readonly TetrisGame _game = new();
+    private readonly List<int> _cellBuffer = new();
+    private readonly List<int> _pieceBuffer = new();
+    private readonly List<int> _ghostBuffer = new();
+    private readonly List<int> _nextBuffer = new();
+
+    private ElementReference _canvasRef;
+    private ElementReference _nextCanvasRef;
+    private IJSObjectReference? _module;
+    private DotNetObjectReference<Tetris>? _selfReference;
+
+    private double _lastTimestamp;
+    private double _accumulator;
+    private bool _isNewRecord;
+    private bool _initialized;
+
+    private int _hudScore = -1;
+    private int _hudHighScore = -1;
+    private int _hudLevel = -1;
+    private int _hudLines = -1;
+    private GameStatus _hudStatus = (GameStatus)(-1);
+
+    protected override async Task OnAfterRenderAsync(bool firstRender)
+    {
+        if (!firstRender || _initialized)
+        {
+            return;
+        }
+
+        _initialized = true;
+        _selfReference = DotNetObjectReference.Create(this);
+
+        try
+        {
+            _module = await JS.InvokeAsync<IJSObjectReference>("import", "./js/tetris.js");
+
+            int storedHighScore = await _module.InvokeAsync<int>("loadHighScore");
+            _game.SetHighScore(storedHighScore);
+
+            await _module.InvokeVoidAsync("init", _canvasRef, _nextCanvasRef, _selfReference);
+        }
+        catch (JSException)
+        {
+            // 渲染脚本加载失败时保持界面可用。
+        }
+
+        SyncHud();
+    }
+
+    [JSInvokable]
+    public object OnFrame(double timestamp)
+    {
+        if (_game.Status == GameStatus.Running)
+        {
+            double delta = _lastTimestamp == 0 ? 0 : timestamp - _lastTimestamp;
+            _lastTimestamp = timestamp;
+            _accumulator += Math.Min(delta, 250);
+
+            double interval = _game.TickIntervalMs;
+            while (_accumulator >= interval && _game.Status == GameStatus.Running)
+            {
+                _accumulator -= interval;
+                Handle(_game.Step());
+                interval = _game.TickIntervalMs;
+            }
+        }
+        else
+        {
+            _lastTimestamp = timestamp;
+            _accumulator = 0;
+        }
+
+        SyncHud();
+        return BuildFrame(timestamp);
+    }
+
+    [JSInvokable]
+    public void OnCommand(string command) => Command(command);
+
+    private void Command(string command)
+    {
+        switch (command)
+        {
+            case "left":
+                EnsureRunning();
+                _game.MoveLeft();
+                break;
+            case "right":
+                EnsureRunning();
+                _game.MoveRight();
+                break;
+            case "down":
+                EnsureRunning();
+                Handle(_game.SoftDrop());
+                break;
+            case "drop":
+                EnsureRunning();
+                Handle(_game.HardDrop());
+                break;
+            case "cw":
+                EnsureRunning();
+                _game.Rotate(true);
+                break;
+            case "ccw":
+                EnsureRunning();
+                _game.Rotate(false);
+                break;
+            case "pause":
+                TogglePause();
+                break;
+            case "start":
+                StartNewGame();
+                break;
+            case "auto-pause":
+                if (_game.Status == GameStatus.Running)
+                {
+                    _game.TogglePause();
+                    SyncHud();
+                }
+
+                break;
+        }
+    }
+
+    private void EnsureRunning()
+    {
+        if (_game.Status == GameStatus.Ready)
+        {
+            StartNewGame();
+        }
+    }
+
+    private void MoveLeft()
+    {
+        EnsureRunning();
+        _game.MoveLeft();
+    }
+
+    private void MoveRight()
+    {
+        EnsureRunning();
+        _game.MoveRight();
+    }
+
+    private void RotateClockwise()
+    {
+        EnsureRunning();
+        _game.Rotate(true);
+    }
+
+    private void SoftDrop()
+    {
+        EnsureRunning();
+        Handle(_game.SoftDrop());
+    }
+
+    private void HardDrop()
+    {
+        EnsureRunning();
+        Handle(_game.HardDrop());
+    }
+
+    private void Handle(TetrisAction action)
+    {
+        switch (action)
+        {
+            case TetrisAction.Locked:
+                PlaySound("drop");
+                break;
+            case TetrisAction.Cleared:
+                PlaySound("clear");
+                break;
+            case TetrisAction.Over:
+                PlaySound("over");
+                break;
+        }
+    }
+
+    private void TogglePause()
+    {
+        if (_game.Status == GameStatus.Ready || _game.Status == GameStatus.Over)
+        {
+            StartNewGame();
+            return;
+        }
+
+        _game.TogglePause();
+        _accumulator = 0;
+        SyncHud();
+    }
+
+    private void StartNewGame()
+    {
+        _game.Start();
+        _isNewRecord = false;
+        _accumulator = 0;
+        _lastTimestamp = 0;
+        SyncHud();
+    }
+
+    private object BuildFrame(double timestamp)
+    {
+        _cellBuffer.Clear();
+        for (int x = 0; x < TetrisGame.Columns; x++)
+        {
+            for (int y = 0; y < TetrisGame.Rows; y++)
+            {
+                int color = _game.GetCell(x, y);
+                if (color == 0)
+                {
+                    continue;
+                }
+
+                _cellBuffer.Add(x);
+                _cellBuffer.Add(y);
+                _cellBuffer.Add(color);
+            }
+        }
+
+        _pieceBuffer.Clear();
+        _ghostBuffer.Clear();
+        for (int row = 0; row < 4; row++)
+        {
+            for (int column = 0; column < 4; column++)
+            {
+                if (!_game.HasBlock(row, column))
+                {
+                    continue;
+                }
+
+                _pieceBuffer.Add(_game.PieceX + column);
+                _pieceBuffer.Add(_game.PieceY + row);
+                _ghostBuffer.Add(_game.PieceX + column);
+                _ghostBuffer.Add(_game.GhostY + row);
+            }
+        }
+
+        _nextBuffer.Clear();
+        for (int row = 0; row < 4; row++)
+        {
+            for (int column = 0; column < 4; column++)
+            {
+                if (!_game.HasNextBlock(row, column))
+                {
+                    continue;
+                }
+
+                _nextBuffer.Add(row);
+                _nextBuffer.Add(column);
+            }
+        }
+
+        return new
+        {
+            cols = TetrisGame.Columns,
+            rows = TetrisGame.Rows,
+            cells = _cellBuffer,
+            piece = _pieceBuffer,
+            ghost = _ghostBuffer,
+            pieceColor = _game.PieceColor,
+            next = _nextBuffer,
+            nextColor = (int)_game.Next + 1,
+            status = _game.Status.ToString().ToLowerInvariant(),
+            time = timestamp
+        };
+    }
+
+    private void SyncHud()
+    {
+        if (_hudScore == _game.Score
+            && _hudHighScore == _game.HighScore
+            && _hudLevel == _game.Level
+            && _hudLines == _game.Lines
+            && _hudStatus == _game.Status)
+        {
+            return;
+        }
+
+        bool finished = _game.Status == GameStatus.Over && _hudStatus != GameStatus.Over;
+        if (finished)
+        {
+            _isNewRecord = _game.Score > 0 && _game.Score >= _game.HighScore;
+            _ = PersistHighScoreAsync();
+        }
+
+        _hudScore = _game.Score;
+        _hudHighScore = _game.HighScore;
+        _hudLevel = _game.Level;
+        _hudLines = _game.Lines;
+        _hudStatus = _game.Status;
+
+        StateHasChanged();
+    }
+
+    private void PlaySound(string kind)
+    {
+        IJSObjectReference? module = _module;
+        if (module is null)
+        {
+            return;
+        }
+
+        _ = InvokeSoundAsync(module, kind);
+    }
+
+    private static async Task InvokeSoundAsync(IJSObjectReference module, string kind)
+    {
+        try
+        {
+            await module.InvokeVoidAsync("playSound", kind);
+        }
+        catch (JSDisconnectedException)
+        {
+            // 页面已卸载，忽略。
+        }
+    }
+
+    private async Task PersistHighScoreAsync()
+    {
+        IJSObjectReference? module = _module;
+        if (module is null)
+        {
+            return;
+        }
+
+        try
+        {
+            await module.InvokeVoidAsync("saveHighScore", _game.HighScore);
+        }
+        catch (JSDisconnectedException)
+        {
+            // 页面已卸载，忽略。
+        }
+    }
+
+    public async ValueTask DisposeAsync()
+    {
+        IJSObjectReference? module = _module;
+        _module = null;
+
+        if (module is not null)
+        {
+            try
+            {
+                await module.InvokeVoidAsync("dispose");
+                await module.DisposeAsync();
+            }
+            catch (JSDisconnectedException)
+            {
+                // 页面已卸载，忽略。
+            }
+        }
+
+        _selfReference?.Dispose();
+    }
+}
