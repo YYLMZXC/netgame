@@ -8,6 +8,7 @@
     <Project Path="src/NetGame.Galaxian/NetGame.Galaxian.csproj" />
     <Project Path="src/NetGame.Minesweeper/NetGame.Minesweeper.csproj" />
     <Project Path="src/NetGame.Slicer/NetGame.Slicer.csproj" />
+    <Project Path="src/NetGame.Tank/NetGame.Tank.csproj" />
     <Project Path="src/NetGame.Snake/NetGame.Snake.csproj" />
     <Project Path="src/NetGame.Tetris/NetGame.Tetris.csproj" />
   </Folder>

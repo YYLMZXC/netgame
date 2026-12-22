@@ -1,0 +1,384 @@
+@using NetGame.Tank.Game
+@inject IJSRuntime JS
+@implements IAsyncDisposable
+
+<PageTitle>像素坦克大战 · C# 11 + WebAssembly</PageTitle>
+
+<main class="game">
+    <header class="topbar">
+        <a class="topbar-back" href="http://localhost:5200/">← 桌面</a>
+        <h1>像素坦克大战</h1>
+        <div class="stats">
+            <div class="stat">
+                <span class="stat-label">得分</span>
+                <span class="stat-value">@_game.Score</span>
+            </div>
+            <div class="stat">
+                <span class="stat-label">最高分</span>
+                <span class="stat-value">@_game.BestScore</span>
+            </div>
+            <div class="stat">
+                <span class="stat-label">生命</span>
+                <span class="stat-value">@_game.Lives</span>
+            </div>
+            <div class="stat">
+                <span class="stat-label">波次</span>
+                <span class="stat-value">@_game.Level</span>
+            </div>
+        </div>
+    </header>
+
+    <section class="board">
+        <canvas class="board-canvas" @ref="_canvasRef"></canvas>
+
+        @if (_game.Status == GameStatus.Ready)
+        {
+            <div class="overlay">
+                <p class="overlay-title">像素坦克大战</p>
+                <p class="overlay-text">方向键 / WASD 移动 · 空格开火 · 守住底部基地，消灭全部敌方坦克 · 砖墙可打穿，钢墙挡炮弹</p>
+                <button type="button" class="action" @onclick="StartNewGame">开始游戏</button>
+            </div>
+        }
+        else if (_game.Status == GameStatus.Paused)
+        {
+            <div class="overlay">
+                <p class="overlay-title">已暂停</p>
+                <p class="overlay-text">当前得分 @_game.Score · 第 @_game.Level 波 · 剩余敌人 @_game.EnemiesRemaining</p>
+                <button type="button" class="action" @onclick="TogglePause">继续游戏</button>
+            </div>
+        }
+        else if (_game.Status == GameStatus.Over)
+        {
+            <div class="overlay is-over">
+                <p class="overlay-title">@_game.OverReason</p>
+                <p class="overlay-text">
+                    本局得分 <strong>@_game.Score</strong> · 最高分 <strong>@_game.BestScore</strong> · 到达第 <strong>@_game.Level</strong> 波
+                    @if (_isNewRecord)
+                    {
+                        <span class="record">刷新纪录！</span>
+                    }
+                </p>
+                <button type="button" class="action" @onclick="StartNewGame">再来一局</button>
+            </div>
+        }
+    </section>
+
+    <footer class="game-footer">
+        <p class="hint">方向键 / WASD 移动 · 空格开火 · P 暂停 · R 重开 · 手机可按住下方按键</p>
+        <div class="pad">
+            <button type="button" class="pad-key" data-input="up" aria-label="上">▲</button>
+            <button type="button" class="pad-key" data-input="left" aria-label="左">◀</button>
+            <button type="button" class="pad-key" data-input="down" aria-label="下">▼</button>
+            <button type="button" class="pad-key" data-input="right" aria-label="右">▶</button>
+            <button type="button" class="pad-key pad-fire" data-input="fire" aria-label="开火">开火</button>
+            <button type="button" class="pad-key pad-pause" @onclick="TogglePause" aria-label="暂停">II</button>
+        </div>
+    </footer>
+</main>
+
+@code {
+    private readonly TankGame _game = new();
+    private readonly List<double> _tileBuffer = new();
+    private readonly List<double> _tankBuffer = new();
+    private readonly List<double> _shellBuffer = new();
+    private readonly List<double> _particleBuffer = new();
+
+    private ElementReference _canvasRef;
+    private IJSObjectReference? _module;
+    private DotNetObjectReference<TankPage>? _selfReference;
+
+    private double _lastTimestamp;
+    private double _accumulator;
+    private bool _isNewRecord;
+    private bool _initialized;
+
+    private int _hudScore = -1;
+    private int _hudBest = -1;
+    private int _hudLives = -1;
+    private int _hudLevel = -1;
+    private GameStatus _hudStatus = (GameStatus)(-1);
+
+    protected override async Task OnAfterRenderAsync(bool firstRender)
+    {
+        if (!firstRender || _initialized)
+        {
+            return;
+        }
+
+        _initialized = true;
+        _selfReference = DotNetObjectReference.Create(this);
+
+        try
+        {
+            _module = await JS.InvokeAsync<IJSObjectReference>("import", "./js/tank.js");
+
+            int storedBest = await _module.InvokeAsync<int>("loadBest");
+            _game.SetBestScore(storedBest);
+
+            await _module.InvokeVoidAsync("init", _canvasRef, _selfReference);
+        }
+        catch (JSException)
+        {
+            // 渲染脚本加载失败时保持界面可用。
+        }
+
+        SyncHud();
+    }
+
+    [JSInvokable]
+    public object OnFrame(double timestamp, int inputMask)
+    {
+        PlayerInput input = new PlayerInput
+        {
+            Up = (inputMask & 1) != 0,
+            Down = (inputMask & 2) != 0,
+            Left = (inputMask & 4) != 0,
+            Right = (inputMask & 8) != 0,
+            Fire = (inputMask & 16) != 0
+        };
+
+        if (_game.Status == GameStatus.Running)
+        {
+            double delta = _lastTimestamp == 0 ? 0 : timestamp - _lastTimestamp;
+            _lastTimestamp = timestamp;
+            _accumulator += Math.Min(delta, 100);
+
+            int previousScore = _game.Score;
+            int previousLives = _game.Lives;
+            int guard = 0;
+            while (_accumulator >= 16.6667 && _game.Status == GameStatus.Running && guard < 8)
+            {
+                _accumulator -= 16.6667;
+                _game.Update(input, TankGame.StepSeconds);
+                guard++;
+            }
+
+            if (_game.Status == GameStatus.Over && previousLives > 0)
+            {
+                PlaySound("over");
+            }
+            else if (_game.Lives < previousLives)
+            {
+                PlaySound("hit");
+            }
+            else if (_game.Score > previousScore)
+            {
+                PlaySound("hit");
+            }
+        }
+        else
+        {
+            _lastTimestamp = timestamp;
+            _accumulator = 0;
+        }
+
+        SyncHud();
+        return BuildFrame(timestamp);
+    }
+
+    [JSInvokable]
+    public void OnCommand(string command)
+    {
+        switch (command)
+        {
+            case "pause":
+                TogglePause();
+                break;
+            case "start":
+                StartNewGame();
+                break;
+            case "auto-pause":
+                if (_game.Status == GameStatus.Running)
+                {
+                    TogglePause();
+                }
+
+                break;
+        }
+
+        SyncHud();
+    }
+
+    private void StartNewGame()
+    {
+        _game.Start();
+        _isNewRecord = false;
+        _accumulator = 0;
+        _lastTimestamp = 0;
+        SyncHud();
+    }
+
+    private void TogglePause()
+    {
+        if (_game.Status == GameStatus.Ready || _game.Status == GameStatus.Over)
+        {
+            StartNewGame();
+            return;
+        }
+
+        _game.TogglePause();
+        _accumulator = 0;
+    }
+
+    private object BuildFrame(double timestamp)
+    {
+        _tileBuffer.Clear();
+        for (int row = 0; row < TankGame.Rows; row++)
+        {
+            for (int col = 0; col < TankGame.Columns; col++)
+            {
+                int tile = _game.GetTile(col, row);
+                if (tile == 0)
+                {
+                    continue;
+                }
+
+                _tileBuffer.Add(col);
+                _tileBuffer.Add(row);
+                _tileBuffer.Add(tile);
+            }
+        }
+
+        _tankBuffer.Clear();
+        Tank player = _game.Player;
+        _tankBuffer.Add(Math.Round(player.X, 1));
+        _tankBuffer.Add(Math.Round(player.Y, 1));
+        _tankBuffer.Add((int)player.Dir);
+        _tankBuffer.Add(player.Invincible > 0 ? 1 : 0);
+        _tankBuffer.Add(1);
+
+        foreach (Tank enemy in _game.Enemies)
+        {
+            if (!enemy.Alive)
+            {
+                continue;
+            }
+
+            _tankBuffer.Add(Math.Round(enemy.X, 1));
+            _tankBuffer.Add(Math.Round(enemy.Y, 1));
+            _tankBuffer.Add((int)enemy.Dir);
+            _tankBuffer.Add(0);
+            _tankBuffer.Add(0);
+        }
+
+        _shellBuffer.Clear();
+        foreach (Shell shell in _game.Shells)
+        {
+            _shellBuffer.Add(Math.Round(shell.X, 1));
+            _shellBuffer.Add(Math.Round(shell.Y, 1));
+            _shellBuffer.Add(shell.FromPlayer ? 1 : 0);
+        }
+
+        _particleBuffer.Clear();
+        foreach (Particle particle in _game.Particles)
+        {
+            _particleBuffer.Add(Math.Round(particle.X, 1));
+            _particleBuffer.Add(Math.Round(particle.Y, 1));
+            _particleBuffer.Add(particle.Kind);
+        }
+
+        return new
+        {
+            width = TankGame.ViewWidth,
+            height = TankGame.ViewHeight,
+            cell = TankGame.CellSize,
+            columns = TankGame.Columns,
+            rows = TankGame.Rows,
+            status = _game.Status.ToString().ToLowerInvariant(),
+            time = timestamp,
+            tiles = _tileBuffer,
+            tanks = _tankBuffer,
+            shells = _shellBuffer,
+            particles = _particleBuffer
+        };
+    }
+
+    private void SyncHud()
+    {
+        if (_hudScore == _game.Score
+            && _hudBest == _game.BestScore
+            && _hudLives == _game.Lives
+            && _hudLevel == _game.Level
+            && _hudStatus == _game.Status)
+        {
+            return;
+        }
+
+        bool finished = _game.Status == GameStatus.Over && _hudStatus != GameStatus.Over;
+        if (finished)
+        {
+            _isNewRecord = _game.Score > 0 && _game.Score >= _game.BestScore;
+            _ = PersistBestAsync();
+        }
+
+        _hudScore = _game.Score;
+        _hudBest = _game.BestScore;
+        _hudLives = _game.Lives;
+        _hudLevel = _game.Level;
+        _hudStatus = _game.Status;
+
+        StateHasChanged();
+    }
+
+    private void PlaySound(string kind)
+    {
+        IJSObjectReference? module = _module;
+        if (module is null)
+        {
+            return;
+        }
+
+        _ = InvokeSoundAsync(module, kind);
+    }
+
+    private static async Task InvokeSoundAsync(IJSObjectReference module, string kind)
+    {
+        try
+        {
+            await module.InvokeVoidAsync("playSound", kind);
+        }
+        catch (JSDisconnectedException)
+        {
+            // 页面已卸载，忽略。
+        }
+    }
+
+    private async Task PersistBestAsync()
+    {
+        IJSObjectReference? module = _module;
+        if (module is null)
+        {
+            return;
+        }
+
+        try
+        {
+            await module.InvokeVoidAsync("saveBest", _game.BestScore);
+        }
+        catch (JSDisconnectedException)
+        {
+            // 页面已卸载，忽略。
+        }
+    }
+
+    public async ValueTask DisposeAsync()
+    {
+        IJSObjectReference? module = _module;
+        _module = null;
+
+        if (module is not null)
+        {
+            try
+            {
+                await module.InvokeVoidAsync("dispose");
+                await module.DisposeAsync();
+            }
+            catch (JSDisconnectedException)
+            {
+                // 页面已卸载，忽略。
+            }
+        }
+
+        _selfReference?.Dispose();
+    }
+}

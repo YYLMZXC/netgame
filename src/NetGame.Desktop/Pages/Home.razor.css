@@ -68,16 +68,18 @@
 .apps {
     position: relative;
     flex: 1;
-    display: grid;
-    grid-template-columns: repeat(3, minmax(0, 1fr));
-    gap: 30px 22px;
+    display: flex;
+    flex-wrap: wrap;
+    justify-content: center;
     align-content: center;
+    gap: 30px 12px;
     width: 100%;
-    max-width: 460px;
+    max-width: 520px;
     margin: 0 auto;
 }
 
 .app {
+    width: 100px;
     display: flex;
     flex-direction: column;
     align-items: center;
@@ -172,9 +174,12 @@
     }
 
     .apps {
-        grid-template-columns: repeat(3, minmax(0, 1fr));
-        gap: 24px 12px;
+        gap: 24px 10px;
         margin-top: 30px;
+    }
+
+    .app {
+        width: 84px;
     }
 
     .app-icon {
