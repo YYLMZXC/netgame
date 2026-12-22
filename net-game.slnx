@@ -3,6 +3,7 @@
     <Project Path="src/NetGame.Bubble/NetGame.Bubble.csproj" />
     <Project Path="src/NetGame.Breakout/NetGame.Breakout.csproj" />
     <Project Path="src/NetGame.Desktop/NetGame.Desktop.csproj" />
+    <Project Path="src/NetGame.Flappy/NetGame.Flappy.csproj" />
     <Project Path="src/NetGame.Game2048/NetGame.Game2048.csproj" />
     <Project Path="src/NetGame.Galaxian/NetGame.Galaxian.csproj" />
     <Project Path="src/NetGame.Minesweeper/NetGame.Minesweeper.csproj" />

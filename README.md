@@ -1,6 +1,6 @@
 # 霓虹游戏桌面 · C# 11 + WebAssembly
 
-九个**互相独立**的 Blazor WebAssembly 应用：一个仿手机桌面的启动器，加上八款各自可单独运行、单独部署的游戏。
+十个**互相独立**的 Blazor WebAssembly 应用：一个仿手机桌面的启动器，加上九款各自可单独运行、单独部署的游戏。
 
 | 项目 | 开发端口 | 作用 |
 | --- | --- | --- |
@@ -13,19 +13,20 @@
 | `src/NetGame.Slicer` | 5207 | 霓虹切水果（自带规则引擎、渲染脚本、样式） |
 | `src/NetGame.Bubble` | 5208 | 霓虹泡泡龙（自带规则引擎、渲染脚本、样式） |
 | `src/NetGame.Galaxian` | 5209 | 霓虹小蜜蜂（自带规则引擎、渲染脚本、样式） |
+| `src/NetGame.Flappy` | 5210 | 霓虹像素鸟（自带规则引擎、渲染脚本、样式） |
 
-所有游戏规则都用 **C# 11** 编写并编译成 WebAssembly 在浏览器里跑，画面通过 Blazor JS 互操作绘制到 Canvas。八个引擎都不引用任何浏览器 API，可以脱离 WASM 在普通 .NET 里运行与测试。
+所有游戏规则都用 **C# 11** 编写并编译成 WebAssembly 在浏览器里跑，画面通过 Blazor JS 互操作绘制到 Canvas。九个引擎都不引用任何浏览器 API，可以脱离 WASM 在普通 .NET 里运行与测试。
 
 ## 解耦说明
 
-- **互不引用**：九个项目各自拥有 `csproj`、`Program.cs`、`index.html`、`wwwroot`，解决方案里的九个条目互相之间没有任何 ProjectReference。
+- **互不引用**：十个项目各自拥有 `csproj`、`Program.cs`、`index.html`、`wwwroot`，解决方案里的十个条目互相之间没有任何 ProjectReference。
 - **规则内聚**：每个游戏的引擎放在自己的 `Game/` 目录里，零浏览器依赖；删掉任意一个游戏项目不影响其余项目。
 - **桌面只做导航**：图标清单写在 `Home.razor` 的图标网格里（名称、标签、图标、跳转地址），换端口或换部署域名只改这一处。
 - **不共享代码**：主题 CSS、渲染脚本、页面组件都各自一份。这是刻意选择——用少量重复换取真正可以单独发布的项目。
 
 ## 快速开始
 
-九个终端分别启动（也可用 `.run/` 里的九个运行配置，JetBrains 系 IDE 会直接列出来）：
+十个终端分别启动（也可用 `.run/` 里的十个运行配置，JetBrains 系 IDE 会直接列出来）：
 
 ```powershell
 dotnet run --project src/NetGame.Desktop   # http://localhost:5200
@@ -37,6 +38,7 @@ dotnet run --project src/NetGame.Minesweeper # http://localhost:5206
 dotnet run --project src/NetGame.Slicer      # http://localhost:5207
 dotnet run --project src/NetGame.Bubble      # http://localhost:5208
 dotnet run --project src/NetGame.Galaxian    # http://localhost:5209
+dotnet run --project src/NetGame.Flappy      # http://localhost:5210
 ```
 
 单独只想玩某一款时，直接开对应端口即可，不依赖桌面应用。
@@ -143,12 +145,22 @@ dotnet build net-game.slnx
 | `P` / `Esc` | 暂停 / 继续 |
 | `Enter` / `R` | 开始或重新开始 |
 
-九款游戏都有屏幕按钮，手机可直接玩；最高分与最佳成绩各自保存在浏览器 `localStorage`。
+### 霓虹像素鸟（5210）
+
+288×512 竖版，小鸟只受重力与扇翅冲量影响，管道从右侧匀速推进、随机开缝；穿过一对得一分，撞管道或落地结束，速度随分数缓慢提升。
+
+| 输入 | 行为 |
+| --- | --- |
+| 点击画面 / `空格` / `↑` / `W` | 扇翅 |
+| `P` / `Esc` | 暂停 / 继续 |
+| `Enter` / `R` | 重新开始 |
+
+十款游戏都有屏幕按钮，手机可直接玩；最高分与最佳成绩各自保存在浏览器 `localStorage`。
 
 ## 目录结构
 
 ```
-net-game.slnx                     # 九个项目组成的解决方案
+net-game.slnx                     # 十个项目组成的解决方案
 .run/
 ├── Desktop-Run.run.xml           # 运行桌面
 ├── Snake-Run.run.xml             # 运行贪吃蛇
@@ -159,6 +171,7 @@ net-game.slnx                     # 九个项目组成的解决方案
 ├── Slicer-Run.run.xml            # 运行切水果
 ├── Bubble-Run.run.xml            # 运行泡泡龙
 ├── Galaxian-Run.run.xml          # 运行小蜜蜂
+├── Flappy-Run.run.xml            # 运行像素鸟
 └── SnakeWasm-Build.run.xml       # 编译整个解决方案
 src/
 ├── NetGame.Desktop/              # 桌面启动器
@@ -207,17 +220,23 @@ src/
     │   └── BubbleGame.cs         # 六边形网格、飞行反弹、黏附、爆破与压行
     ├── Pages/BubblePage.razor(.css)  # 页面、HUD、覆盖层、暂停/重开
     └── wwwroot/js/bubble.js      # 绘制、瞄准线、输入、存档、音效
-└── NetGame.Galaxian/             # 小蜜蜂应用
+├── NetGame.Galaxian/             # 小蜜蜂应用
     ├── Game/                     # 纯 C# 规则引擎
     │   ├── GalaxianTypes.cs      # GameStatus / PlayerInput / Enemy / Bullet / Particle
     │   └── GalaxianGame.cs       # 编队漂移、俯冲、射击、碰撞与波次推进
     ├── Pages/GalaxianPage.razor(.css)  # 页面、HUD、覆盖层、触摸按钮
     └── wwwroot/js/galaxian.js    # 星空、绘制、输入、存档、音效
+└── NetGame.Flappy/               # 像素鸟应用
+    ├── Game/                     # 纯 C# 规则引擎
+    │   ├── FlappyTypes.cs        # GameStatus / Pipe
+    │   └── FlappyGame.cs         # 重力与扇翅、管道生成、碰撞与计分
+    ├── Pages/FlappyPage.razor(.css)  # 页面、HUD、覆盖层、扇翅按钮
+    └── wwwroot/js/flappy.js      # 天空/云/管道/小鸟绘制、输入、存档、音效
 ```
 
 ## 架构要点
 
-1. **规则与渲染分离**：`SnakeGame` / `TetrisGame` / `Game2048` / `BreakoutGame` / `MinesweeperGame` / `SlicerGame` / `BubbleGame` / `GalaxianGame` 只暴露状态与命令（`Start`、`Step`、`MoveLeft`、`Rotate`、`Move`、`Launch`、`Reveal`、`Slice`、`Shoot`、`TogglePause` 等），不引用 JS、DOM 或 Blazor。
+1. **规则与渲染分离**：`SnakeGame` / `TetrisGame` / `Game2048` / `BreakoutGame` / `MinesweeperGame` / `SlicerGame` / `BubbleGame` / `GalaxianGame` / `FlappyGame` 只暴露状态与命令（`Start`、`Step`、`MoveLeft`、`Rotate`、`Move`、`Launch`、`Reveal`、`Slice`、`Shoot`、`Flap`、`TogglePause` 等），不引用 JS、DOM 或 Blazor。
 2. **单次互操作往返**：动作类游戏每帧给 JS 一份渲染数据，JS 调用 `OnFrame(timestamp)` 后直接用返回值绘制，避免每帧多次跨语言调用；方块坠落还复用同一帧数据画 NEXT 预览。数字合并没有计时循环，只在开局与每次滑动时往返一次。
 3. **固定步长累加器**：贪吃蛇、方块坠落、打砖块以固定步长累加真实时间，单帧最多补偿 100~250ms，掉帧或切回页面时不会瞬移。
 4. **输入与 UI 节流**：键盘/触摸在 JS 侧采集后转成命令字符串或按键位掩码交给 C#；HUD 只在分数、最高分、等级/生命、状态变化时 `StateHasChanged`，其余帧只画 Canvas。
@@ -228,14 +247,14 @@ src/
 9. **切水果按线段判定**：JS 只把每一小段挥砍轨迹交给 C#，引擎用点到线段的距离与水果半径比较，一刀扫过多个水果时按个数追加连击分；炸弹不产生半果、漏掉也不扣命。
 10. **泡泡龙的六边形网格**：奇数行右移半个泡泡，邻接关系按行奇偶两组偏移计算；黏附时先按落点取格，被占用则在全部空格里挑离落点最近的合法格，保证贴着已有泡泡或顶行。
 11. **泡泡龙的连锁结算**：同色连通块 ≥3 消掉并计分，随后从顶行做一次连通性搜索，未被连到的泡泡整片掉落并追加分数；连续 8 发没爆破时整体下移一行并从顶部补一行。
-12. **生命周期管理**：`DotNetObjectReference`、`ResizeObserver`、键盘/指针监听在 `DisposeAsync` 与 JS `dispose()` 中成对释放；页面隐藏时自动暂停。
 12. **小蜜蜂的俯冲与波次**：编队整体做正弦漂移，随机挑选编队敌人脱离并沿目标横坐标插值俯冲、边冲边瞄准射击；飞出屏幕后回到编队格，清空一波后提速重排。
-13. **生命周期管理**：`DotNetObjectReference`、`ResizeObserver`、键盘/指针监听在 `DisposeAsync` 与 JS `dispose()` 中成对释放；页面隐藏时自动暂停。
-14. **单页应用不带路由**：每个应用只有一个组件，`App.razor` 直接渲染页面组件，宿主 `index.html` 开启 SPA fallback 保证根路径可用。
+13. **像素鸟的手感参数**：重力 1120、扇翅冲量 340、缝隙 138，扇翅间隔约 0.3 秒即可维持高度；准备状态下小鸟悬停起伏，第一次扇翅才开始下落，撞顶只夹住位置、不判负。
+14. **生命周期管理**：`DotNetObjectReference`、`ResizeObserver`、键盘/指针监听在 `DisposeAsync` 与 JS `dispose()` 中成对释放；页面隐藏时自动暂停。
+15. **单页应用不带路由**：每个应用只有一个组件，`App.razor` 直接渲染页面组件，宿主 `index.html` 开启 SPA fallback 保证根路径可用。
 
 ## 构建与发布
 
-九个应用独立发布，产出各自的静态站点：
+十个应用独立发布，产出各自的静态站点：
 
 ```powershell
 dotnet publish src/NetGame.Desktop -c Release -o publish/desktop
@@ -247,12 +266,13 @@ dotnet publish src/NetGame.Minesweeper -c Release -o publish/minesweeper
 dotnet publish src/NetGame.Slicer  -c Release -o publish/slicer
 dotnet publish src/NetGame.Bubble  -c Release -o publish/bubble
 dotnet publish src/NetGame.Galaxian -c Release -o publish/galaxian
+dotnet publish src/NetGame.Flappy  -c Release -o publish/flappy
 ```
 
 每个 `publish/*/wwwroot` 都可以单独部署到任意静态托管；部署到不同域名时，记得同步修改 `Home.razor` 里的跳转地址与各游戏页的「← 桌面」链接。若需要更快的启动速度，可安装 `wasm-tools` workload 后加 `-p RunAOTCompilation=true`。
 
 ## 已验证内容
 
-- **规则层**（临时校验工程，直接引用引擎源码）：贪吃蛇 27 + 方块坠落 37 + 数字合并 30 + 打砖块 31 + 扫雷 29 + 切水果 27 + 泡泡龙 29 + 小蜜蜂 27 项断言全部通过。小蜜蜂覆盖编队数量、左右移动边界、开火冷却与在屏子弹上限、击毁计分、中弹掉命与无敌保护、三条命结束、定时俯冲与飞出归队、清波进入下一波、暂停与最高分保护等。
-- **构建**：`dotnet build net-game.slnx` 0 警告 0 错误，九个应用均产出 `bin/Debug/net11.0/wwwroot`。
-- **浏览器实测**：桌面（5200）图标分别跳到 5201/5202/5203/5205/5206/5207/5208/5209，游戏页「← 桌面」可返回；贪吃蛇、方块坠落、数字合并、打砖块的对局与操作正常；扫雷开局浮层、9×9 棋盘、点击展开与计时、右键插旗、切中级；切水果水果抛起与挥砍计分；泡泡龙六边形泡泡墙、瞄准虚线、发射黏附与得分增长；小蜜蜂 4×8 编队、星场、移动开火击毁敌人、俯冲与暂停浮层，控制台均无报错。
+- **规则层**（临时校验工程，直接引用引擎源码）：贪吃蛇 27 + 方块坠落 37 + 数字合并 30 + 打砖块 31 + 扫雷 29 + 切水果 27 + 泡泡龙 29 + 小蜜蜂 27 + 像素鸟 23 项断言全部通过。像素鸟覆盖准备态悬停、首次扇翅开始、重力下坠、管道生成与穿过计分、撞管道与落地结束、撞顶不判负、暂停时静止、速度随分数提升、最高分保护与重开复位等。
+- **构建**：`dotnet build net-game.slnx` 0 警告 0 错误，十个应用均产出 `bin/Debug/net11.0/wwwroot`。
+- **浏览器实测**：桌面（5200）图标分别跳到 5201/5202/5203/5205/5206/5207/5208/5209/5210，游戏页「← 桌面」可返回；贪吃蛇、方块坠落、数字合并、打砖块的对局与操作正常；扫雷 9×9 棋盘、点击展开与计时、右键插旗、切中级；切水果抛起与挥砍计分；泡泡龙六边形泡泡墙、瞄准虚线、发射黏附；小蜜蜂 4×8 编队、移动开火击毁、俯冲与暂停；像素鸟扇翅上升、管道滚动、碰撞结束与结束浮层，控制台均无报错。

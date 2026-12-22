@@ -1,0 +1,323 @@
+@using NetGame.Flappy.Game
+@inject IJSRuntime JS
+@implements IAsyncDisposable
+
+<PageTitle>霓虹像素鸟 · C# 11 + WebAssembly</PageTitle>
+
+<main class="game">
+    <header class="topbar">
+        <a class="topbar-back" href="http://localhost:5200/">← 桌面</a>
+        <h1>霓虹像素鸟</h1>
+        <div class="stats">
+            <div class="stat">
+                <span class="stat-label">得分</span>
+                <span class="stat-value">@_game.Score</span>
+            </div>
+            <div class="stat">
+                <span class="stat-label">最高分</span>
+                <span class="stat-value">@_game.BestScore</span>
+            </div>
+            <div class="stat">
+                <span class="stat-label">速度</span>
+                <span class="stat-value">@((int)_game.PipeSpeed)</span>
+            </div>
+        </div>
+    </header>
+
+    <section class="board">
+        <canvas class="board-canvas" @ref="_canvasRef"></canvas>
+
+        @if (_game.Status == GameStatus.Ready)
+        {
+            <div class="overlay">
+                <p class="overlay-title">霓虹像素鸟</p>
+                <p class="overlay-text">点击 / 空格扇翅，钻过管道缝隙 · 撞管道或落地就结束 · 点得越快飞得越高</p>
+                <button type="button" class="action" @onclick="Flap">开始游戏</button>
+            </div>
+        }
+        else if (_game.Status == GameStatus.Paused)
+        {
+            <div class="overlay">
+                <p class="overlay-title">已暂停</p>
+                <p class="overlay-text">当前得分 @_game.Score · 最高分 @_game.BestScore</p>
+                <button type="button" class="action" @onclick="TogglePause">继续游戏</button>
+            </div>
+        }
+        else if (_game.Status == GameStatus.Over)
+        {
+            <div class="overlay is-over">
+                <p class="overlay-title">撞上了</p>
+                <p class="overlay-text">
+                    本局得分 <strong>@_game.Score</strong> · 最高分 <strong>@_game.BestScore</strong>
+                    @if (_isNewRecord)
+                    {
+                        <span class="record">刷新纪录！</span>
+                    }
+                </p>
+                <button type="button" class="action" @onclick="StartNewGame">再来一局</button>
+            </div>
+        }
+    </section>
+
+    <footer class="game-footer">
+        <p class="hint">点击画面 / 空格扇翅 · P 暂停 · R 重开 · 手机点屏幕即可</p>
+        <div class="pad">
+            <button type="button" class="pad-key pad-flap" @onclick="Flap">扇翅</button>
+            <button type="button" class="pad-key" @onclick="TogglePause">暂停</button>
+            <button type="button" class="pad-key pad-restart" @onclick="StartNewGame">重开</button>
+        </div>
+    </footer>
+</main>
+
+@code {
+    private readonly FlappyGame _game = new();
+
+    private ElementReference _canvasRef;
+    private IJSObjectReference? _module;
+    private DotNetObjectReference<FlappyPage>? _selfReference;
+
+    private double _lastTimestamp;
+    private double _accumulator;
+    private bool _isNewRecord;
+    private bool _initialized;
+
+    private int _hudScore = -1;
+    private int _hudBest = -1;
+    private int _hudSpeed = -1;
+    private GameStatus _hudStatus = (GameStatus)(-1);
+
+    protected override async Task OnAfterRenderAsync(bool firstRender)
+    {
+        if (!firstRender || _initialized)
+        {
+            return;
+        }
+
+        _initialized = true;
+        _selfReference = DotNetObjectReference.Create(this);
+
+        try
+        {
+            _module = await JS.InvokeAsync<IJSObjectReference>("import", "./js/flappy.js");
+
+            int storedBest = await _module.InvokeAsync<int>("loadBest");
+            _game.SetBestScore(storedBest);
+
+            await _module.InvokeVoidAsync("init", _canvasRef, _selfReference);
+        }
+        catch (JSException)
+        {
+            // 渲染脚本加载失败时保持界面可用。
+        }
+
+        SyncHud();
+    }
+
+    [JSInvokable]
+    public object OnFrame(double timestamp)
+    {
+        double delta = _lastTimestamp == 0 ? 0 : timestamp - _lastTimestamp;
+        _lastTimestamp = timestamp;
+
+        if (_game.Status == GameStatus.Running || _game.Status == GameStatus.Ready)
+        {
+            _accumulator += Math.Min(delta, 100);
+
+            int guard = 0;
+            while (_accumulator >= 16.6667
+                   && (_game.Status == GameStatus.Running || _game.Status == GameStatus.Ready)
+                   && guard < 8)
+            {
+                _accumulator -= 16.6667;
+                _game.Update(FlappyGame.StepSeconds);
+                guard++;
+            }
+        }
+        else
+        {
+            _accumulator = 0;
+        }
+
+        SyncHud();
+        return BuildFrame(timestamp);
+    }
+
+    [JSInvokable]
+    public void OnCommand(string command)
+    {
+        switch (command)
+        {
+            case "flap":
+                Flap();
+                break;
+            case "pause":
+                TogglePause();
+                break;
+            case "start":
+                StartNewGame();
+                break;
+            case "auto-pause":
+                if (_game.Status == GameStatus.Running)
+                {
+                    TogglePause();
+                }
+
+                break;
+        }
+
+        SyncHud();
+    }
+
+    private void StartNewGame()
+    {
+        _game.Start();
+        _isNewRecord = false;
+        _accumulator = 0;
+        _lastTimestamp = 0;
+        SyncHud();
+    }
+
+    private void Flap()
+    {
+        if (_game.Status == GameStatus.Over)
+        {
+            StartNewGame();
+            return;
+        }
+
+        _game.Flap();
+        PlaySound("flap");
+        SyncHud();
+    }
+
+    private void TogglePause()
+    {
+        if (_game.Status == GameStatus.Ready || _game.Status == GameStatus.Over)
+        {
+            StartNewGame();
+            return;
+        }
+
+        _game.TogglePause();
+        _accumulator = 0;
+    }
+
+    private object BuildFrame(double timestamp)
+    {
+        var pipes = new List<double>(_game.Pipes.Count * 2);
+        foreach (Pipe pipe in _game.Pipes)
+        {
+            pipes.Add(Math.Round(pipe.X, 1));
+            pipes.Add(Math.Round(pipe.GapY, 1));
+        }
+
+        double rotation = Math.Clamp(_game.BirdVY / 620.0, -0.55, 1.15);
+
+        return new
+        {
+            width = FlappyGame.ViewWidth,
+            height = FlappyGame.ViewHeight,
+            groundY = _game.GroundY,
+            gapHeight = FlappyGame.GapHeight,
+            pipeWidth = FlappyGame.PipeWidth,
+            status = _game.Status.ToString().ToLowerInvariant(),
+            time = timestamp,
+            bird = new
+            {
+                x = FlappyGame.BirdX,
+                y = Math.Round(_game.BirdY, 1),
+                w = FlappyGame.BirdWidth,
+                h = FlappyGame.BirdHeight,
+                rotation = Math.Round(rotation, 3)
+            },
+            pipes
+        };
+    }
+
+    private void SyncHud()
+    {
+        if (_hudScore == _game.Score
+            && _hudBest == _game.BestScore
+            && _hudSpeed == (int)_game.PipeSpeed
+            && _hudStatus == _game.Status)
+        {
+            return;
+        }
+
+        bool finished = _game.Status == GameStatus.Over && _hudStatus != GameStatus.Over;
+        if (finished)
+        {
+            _isNewRecord = _game.Score > 0 && _game.Score >= _game.BestScore;
+            _ = PersistBestAsync();
+        }
+
+        _hudScore = _game.Score;
+        _hudBest = _game.BestScore;
+        _hudSpeed = (int)_game.PipeSpeed;
+        _hudStatus = _game.Status;
+
+        StateHasChanged();
+    }
+
+    private void PlaySound(string kind)
+    {
+        IJSObjectReference? module = _module;
+        if (module is null)
+        {
+            return;
+        }
+
+        _ = InvokeSoundAsync(module, kind);
+    }
+
+    private static async Task InvokeSoundAsync(IJSObjectReference module, string kind)
+    {
+        try
+        {
+            await module.InvokeVoidAsync("playSound", kind);
+        }
+        catch (JSDisconnectedException)
+        {
+            // 页面已卸载，忽略。
+        }
+    }
+
+    private async Task PersistBestAsync()
+    {
+        IJSObjectReference? module = _module;
+        if (module is null)
+        {
+            return;
+        }
+
+        try
+        {
+            await module.InvokeVoidAsync("saveBest", _game.BestScore);
+        }
+        catch (JSDisconnectedException)
+        {
+            // 页面已卸载，忽略。
+        }
+    }
+
+    public async ValueTask DisposeAsync()
+    {
+        IJSObjectReference? module = _module;
+        _module = null;
+
+        if (module is not null)
+        {
+            try
+            {
+                await module.InvokeVoidAsync("dispose");
+                await module.DisposeAsync();
+            }
+            catch (JSDisconnectedException)
+            {
+                // 页面已卸载，忽略。
+            }
+        }
+
+        _selfReference?.Dispose();
+    }
+}
