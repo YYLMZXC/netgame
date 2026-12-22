@@ -1,0 +1,347 @@
+@using NetGame.Puzzle.Game
+@inject IJSRuntime JS
+@implements IAsyncDisposable
+
+<PageTitle>霓虹华容道 · C# 11 + WebAssembly</PageTitle>
+
+<main class="game">
+    <GameHeader Title="霓虹数字华容道" Stats="Stats" />
+
+    <section class="board">
+        <canvas class="board-canvas" @ref="_canvasRef"></canvas>
+
+        @if (_game.Status == GameStatus.Ready)
+        {
+            <GameOverlay Title="霓虹数字华容道" ButtonText="开始游戏" OnAction="StartGame">
+            点空格旁边的数字把它滑进空格 · 把 1 到 @(_game.Size * _game.Size - 1) 按顺序排好即完成
+            </GameOverlay>
+        }
+        else if (_game.Status == GameStatus.Solved)
+        {
+            <GameOverlay Title="拼好了" IsOver="true" ButtonText="再来一局" OnAction="Restart">
+            @_game.Size×@_game.Size 用了 <strong>@_game.Steps</strong> 步 · 最少步数 <strong>@_game.BestSteps</strong>
+                @if (_isNewRecord)
+                {
+                    <span class="record">刷新纪录！</span>
+                }
+            </GameOverlay>
+        }
+    </section>
+
+    <footer class="game-footer">
+        <p class="hint">点数字或按方向键滑动 · R 重新打乱 · 手机直接点方块</p>
+        <div class="pad">
+            <button type="button" class="pad-key" @onclick="() => Slide(MoveDirection.Up)">↑</button>
+            <button type="button" class="pad-key" @onclick="() => Slide(MoveDirection.Left)">←</button>
+            <button type="button" class="pad-key" @onclick="() => Slide(MoveDirection.Down)">↓</button>
+            <button type="button" class="pad-key" @onclick="() => Slide(MoveDirection.Right)">→</button>
+        </div>
+        <div class="pad pad-size">
+            <button type="button" class="pad-key @(_game.Size == 3 ? "is-active" : "")" @onclick="() => StartWith(3)">3×3</button>
+            <button type="button" class="pad-key @(_game.Size == 4 ? "is-active" : "")" @onclick="() => StartWith(4)">4×4</button>
+            <button type="button" class="pad-key @(_game.Size == 5 ? "is-active" : "")" @onclick="() => StartWith(5)">5×5</button>
+        </div>
+    </footer>
+</main>
+
+@code {
+    private IReadOnlyList<StatItem> Stats => new StatItem[]
+    {
+        new StatItem("步数", _game.Steps),
+        new StatItem("最少步数", _game.BestSteps == 0 ? "—" : _game.BestSteps.ToString()),
+        new StatItem("尺寸", $"{_game.Size}×{_game.Size}")
+    };
+
+    private readonly PuzzleGame _game = new();
+
+    private ElementReference _canvasRef;
+    private IJSObjectReference? _module;
+    private DotNetObjectReference<PuzzlePage>? _selfReference;
+
+    private bool _initialized;
+    private bool _isNewRecord;
+
+    private int _hudSteps = -1;
+    private int _hudBest = -1;
+    private int _hudSize = -1;
+    private GameStatus _hudStatus = (GameStatus)(-1);
+
+    protected override async Task OnAfterRenderAsync(bool firstRender)
+    {
+        if (!firstRender || _initialized)
+        {
+            return;
+        }
+
+        _initialized = true;
+        _selfReference = DotNetObjectReference.Create(this);
+
+        try
+        {
+            _module = await JS.InvokeAsync<IJSObjectReference>("import", "./js/puzzle.js");
+
+            int[] bests = await _module.InvokeAsync<int[]>("loadBests");
+            for (int i = 0; i < bests.Length && i < PuzzleGame.MaxSize - PuzzleGame.MinSize + 1; i++)
+            {
+                _game.SetBestSteps(PuzzleGame.MinSize + i, bests[i]);
+            }
+
+            await _module.InvokeVoidAsync("init", _canvasRef, _selfReference);
+        }
+        catch (JSException)
+        {
+            // 渲染脚本加载失败时保持界面可用。
+        }
+
+        await RenderAsync();
+        SyncHud();
+    }
+
+    [JSInvokable]
+    public void OnCommand(string command)
+    {
+        if (command.StartsWith("cell:", StringComparison.Ordinal))
+        {
+            string[] parts = command.Split(':');
+            if (parts.Length == 3
+                && int.TryParse(parts[1], out int x)
+                && int.TryParse(parts[2], out int y))
+            {
+                SlideCell(x, y);
+            }
+
+            return;
+        }
+
+        switch (command)
+        {
+            case "up":
+                Slide(MoveDirection.Up);
+                break;
+            case "down":
+                Slide(MoveDirection.Down);
+                break;
+            case "left":
+                Slide(MoveDirection.Left);
+                break;
+            case "right":
+                Slide(MoveDirection.Right);
+                break;
+            case "restart":
+                Restart();
+                break;
+            case "start":
+                StartGame();
+                break;
+            case "size3":
+                StartWith(3);
+                break;
+            case "size4":
+                StartWith(4);
+                break;
+            case "size5":
+                StartWith(5);
+                break;
+        }
+    }
+
+    private void StartGame()
+    {
+        _game.Start(_game.Size);
+        _isNewRecord = false;
+        AfterChange();
+    }
+
+    private void StartWith(int size)
+    {
+        _game.Start(size);
+        _isNewRecord = false;
+        PlaySound("shuffle");
+        AfterChange();
+    }
+
+    private void Restart()
+    {
+        _game.Restart();
+        _isNewRecord = false;
+        PlaySound("shuffle");
+        AfterChange();
+    }
+
+    private void Slide(MoveDirection direction)
+    {
+        if (_game.Status != GameStatus.Running)
+        {
+            if (_game.Status == GameStatus.Solved)
+            {
+                Restart();
+            }
+
+            return;
+        }
+
+        if (!_game.Slide(direction))
+        {
+            return;
+        }
+
+        AfterSlide();
+    }
+
+    private void SlideCell(int x, int y)
+    {
+        if (_game.Status != GameStatus.Running)
+        {
+            if (_game.Status == GameStatus.Solved)
+            {
+                Restart();
+            }
+
+            return;
+        }
+
+        if (!_game.SlideFrom(x, y))
+        {
+            return;
+        }
+
+        AfterSlide();
+    }
+
+    private void AfterSlide()
+    {
+        PlaySound(_game.Status == GameStatus.Solved ? "solve" : "slide");
+        AfterChange();
+    }
+
+    private void AfterChange()
+    {
+        _ = RenderAsync();
+        SyncHud();
+    }
+
+    private async Task RenderAsync()
+    {
+        if (_module is null)
+        {
+            return;
+        }
+
+        var tiles = new List<int>(_game.Size * _game.Size);
+        for (int y = 0; y < _game.Size; y++)
+        {
+            for (int x = 0; x < _game.Size; x++)
+            {
+                tiles.Add(_game.TileAt(x, y));
+            }
+        }
+
+        try
+        {
+            await _module.InvokeVoidAsync("render", new
+            {
+                size = _game.Size,
+                steps = _game.Steps,
+                best = _game.BestSteps,
+                status = _game.Status.ToString().ToLowerInvariant(),
+                tiles
+            });
+        }
+        catch (JSDisconnectedException)
+        {
+            // 页面已卸载，忽略。
+        }
+    }
+
+    private void SyncHud()
+    {
+        if (_hudSteps == _game.Steps
+            && _hudBest == _game.BestSteps
+            && _hudSize == _game.Size
+            && _hudStatus == _game.Status)
+        {
+            return;
+        }
+
+        if (_game.Status == GameStatus.Solved && _hudStatus == GameStatus.Running)
+        {
+            _isNewRecord = _game.Steps > 0 && _game.Steps == _game.BestSteps;
+            _ = PersistBestsAsync();
+        }
+
+        _hudSteps = _game.Steps;
+        _hudBest = _game.BestSteps;
+        _hudSize = _game.Size;
+        _hudStatus = _game.Status;
+
+        StateHasChanged();
+    }
+
+    private void PlaySound(string kind)
+    {
+        IJSObjectReference? module = _module;
+        if (module is null)
+        {
+            return;
+        }
+
+        _ = InvokeSoundAsync(module, kind);
+    }
+
+    private static async Task InvokeSoundAsync(IJSObjectReference module, string kind)
+    {
+        try
+        {
+            await module.InvokeVoidAsync("playSound", kind);
+        }
+        catch (JSDisconnectedException)
+        {
+            // 页面已卸载，忽略。
+        }
+    }
+
+    private async Task PersistBestsAsync()
+    {
+        IJSObjectReference? module = _module;
+        if (module is null)
+        {
+            return;
+        }
+
+        var bests = new int[PuzzleGame.MaxSize - PuzzleGame.MinSize + 1];
+        for (int size = PuzzleGame.MinSize; size <= PuzzleGame.MaxSize; size++)
+        {
+            bests[size - PuzzleGame.MinSize] = _game.GetBestSteps(size);
+        }
+
+        try
+        {
+            await module.InvokeVoidAsync("saveBests", bests);
+        }
+        catch (JSDisconnectedException)
+        {
+            // 页面已卸载，忽略。
+        }
+    }
+
+    public async ValueTask DisposeAsync()
+    {
+        IJSObjectReference? module = _module;
+        _module = null;
+
+        if (module is not null)
+        {
+            try
+            {
+                await module.InvokeVoidAsync("dispose");
+                await module.DisposeAsync();
+            }
+            catch (JSDisconnectedException)
+            {
+                // 页面已卸载，忽略。
+            }
+        }
+
+        _selfReference?.Dispose();
+    }
+}
