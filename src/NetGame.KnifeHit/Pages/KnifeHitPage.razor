@@ -1,0 +1,252 @@
+@using NetGame.KnifeHit.Game
+@inject IJSRuntime JS
+@implements IAsyncDisposable
+
+<PageTitle>霓虹见缝插针 · C# 11 + WebAssembly</PageTitle>
+
+<main class="game">
+    <GameHeader Title="霓虹见缝插针" Stats="Stats" />
+
+    <section class="board">
+        <canvas class="board-canvas" @ref="_canvasRef"></canvas>
+
+        @if (_game.Status == KnifeHitStatus.Ready)
+        {
+            <GameOverlay Title="霓虹见缝插针" ButtonText="开始" OnAction="StartGame">
+            点击棋盘或按空格掷刀 · 把刀钉进旋转的圆盘，别撞到已经钉住的刀 · 每关掷完即可进入下一关
+            </GameOverlay>
+        }
+        else if (_game.Status == KnifeHitStatus.LevelComplete)
+        {
+            <GameOverlay Title="过关" ButtonText="下一关" OnAction="NextLevel">
+                第 <strong>@_game.Level</strong> 关完成 · 当前得分 <strong>@_game.Score</strong> · 最佳 <strong>@FormatBest</strong>
+                @if (_game.IsNewBest)
+                {
+                    <span class="record">刷新纪录！</span>
+                }
+            </GameOverlay>
+        }
+        else if (_game.Status == KnifeHitStatus.GameOver)
+        {
+            <GameOverlay Title="撞上了" IsOver="true" ButtonText="重新开始" OnAction="StartGame">
+                止步第 <strong>@_game.Level</strong> 关 · 得分 <strong>@_game.Score</strong> · 最佳 <strong>@FormatBest</strong>
+                @if (_game.IsNewBest)
+                {
+                    <span class="record">刷新纪录！</span>
+                }
+            </GameOverlay>
+        }
+    </section>
+
+    <footer class="game-footer">
+        <p class="hint">点击棋盘 / 空格 掷刀 · 撞到已钉住的刀即结束 · Enter 下一关 · Esc 重新开始</p>
+        <div class="pad">
+            <button type="button" class="pad-key pad-throw" disabled="@(_game.Status != KnifeHitStatus.Playing)" @onclick="Throw">掷刀</button>
+            <button type="button" class="pad-key pad-restart" @onclick="StartGame">重新开始</button>
+        </div>
+    </footer>
+</main>
+
+@code {
+    private IReadOnlyList<StatItem> Stats => new StatItem[]
+    {
+        new StatItem("关卡", _game.Level),
+        new StatItem("得分", _game.Score),
+        new StatItem("最佳", FormatBest)
+    };
+
+    private string FormatBest => _game.BestScore == 0 ? "—" : $"{_game.BestScore}";
+
+    private readonly KnifeHitGame _game = new();
+
+    private ElementReference _canvasRef;
+    private IJSObjectReference? _module;
+    private DotNetObjectReference<KnifeHitPage>? _selfReference;
+
+    private bool _initialized;
+    private int _lastPersistedBest;
+
+    private int _hudLevel = -1;
+    private int _hudScore = -1;
+    private KnifeHitStatus _hudStatus = (KnifeHitStatus)(-1);
+
+    protected override async Task OnAfterRenderAsync(bool firstRender)
+    {
+        if (!firstRender || _initialized)
+        {
+            return;
+        }
+
+        _initialized = true;
+        _selfReference = DotNetObjectReference.Create(this);
+
+        try
+        {
+            _module = await JS.InvokeAsync<IJSObjectReference>("import", "./js/knifehit.js");
+            int saved = await _module.InvokeAsync<int>("loadBest");
+            _game.SetBest(saved);
+            _lastPersistedBest = saved;
+            await _module.InvokeVoidAsync("init", _canvasRef, _selfReference);
+        }
+        catch (JSException)
+        {
+            // 渲染脚本加载失败时保持界面可用。
+        }
+
+        SyncHud();
+    }
+
+    [JSInvokable]
+    public object OnFrame(double timestamp)
+    {
+        _game.Update(timestamp);
+        SyncHud();
+
+        if (_game.BestScore > _lastPersistedBest)
+        {
+            _lastPersistedBest = _game.BestScore;
+            _ = PersistBestAsync();
+        }
+
+        var stuck = new double[_game.StuckAngles.Count];
+        for (int i = 0; i < _game.StuckAngles.Count; i++)
+        {
+            stuck[i] = _game.StuckAngles[i];
+        }
+
+        return new
+        {
+            status = _game.Status.ToString().ToLowerInvariant(),
+            level = _game.Level,
+            wheelAngle = _game.WheelAngle,
+            stuckAngles = stuck,
+            flying = _game.IsFlying ? _game.FlyingDistance : -1,
+            remaining = _game.Remaining,
+            score = _game.Score,
+            best = _game.BestScore,
+            time = timestamp
+        };
+    }
+
+    [JSInvokable]
+    public void OnCommand(string command)
+    {
+        switch (command)
+        {
+            case "throw":
+                Throw();
+                StateHasChanged();
+                break;
+            case "next":
+                NextLevel();
+                StateHasChanged();
+                break;
+            case "start":
+            case "restart":
+                StartGame();
+                StateHasChanged();
+                break;
+        }
+    }
+
+    private void StartGame()
+    {
+        _game.Start();
+        PlaySound("start");
+        SyncHud();
+    }
+
+    private void NextLevel()
+    {
+        _game.NextLevel();
+        PlaySound("next");
+        SyncHud();
+    }
+
+    private void Throw()
+    {
+        if (_game.Throw())
+        {
+            PlaySound("throw");
+        }
+
+        SyncHud();
+    }
+
+    private void SyncHud()
+    {
+        if (_hudLevel == _game.Level
+            && _hudScore == _game.Score
+            && _hudStatus == _game.Status)
+        {
+            return;
+        }
+
+        _hudLevel = _game.Level;
+        _hudScore = _game.Score;
+        _hudStatus = _game.Status;
+        StateHasChanged();
+    }
+
+    private void PlaySound(string kind)
+    {
+        IJSObjectReference? module = _module;
+        if (module is null)
+        {
+            return;
+        }
+
+        _ = InvokeSoundAsync(module, kind);
+    }
+
+    private static async Task InvokeSoundAsync(IJSObjectReference module, string kind)
+    {
+        try
+        {
+            await module.InvokeVoidAsync("playSound", kind);
+        }
+        catch (JSDisconnectedException)
+        {
+            // 页面已卸载，忽略。
+        }
+    }
+
+    private async Task PersistBestAsync()
+    {
+        IJSObjectReference? module = _module;
+        if (module is null)
+        {
+            return;
+        }
+
+        try
+        {
+            await module.InvokeVoidAsync("saveBest", _game.BestScore);
+        }
+        catch (JSDisconnectedException)
+        {
+            // 页面已卸载，忽略。
+        }
+    }
+
+    public async ValueTask DisposeAsync()
+    {
+        IJSObjectReference? module = _module;
+        _module = null;
+
+        if (module is not null)
+        {
+            try
+            {
+                await module.InvokeVoidAsync("dispose");
+                await module.DisposeAsync();
+            }
+            catch (JSDisconnectedException)
+            {
+                // 页面已卸载，忽略。
+            }
+        }
+
+        _selfReference?.Dispose();
+    }
+}
