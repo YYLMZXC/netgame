@@ -1,0 +1,301 @@
+@using NetGame.Racer.Game
+@inject IJSRuntime JS
+@implements IAsyncDisposable
+
+<PageTitle>霓虹赛车躲避 · C# 11 + WebAssembly</PageTitle>
+
+<main class="game">
+    <GameHeader Title="霓虹赛车躲避" Stats="Stats" />
+
+    <section class="board">
+        <canvas class="board-canvas" @ref="_canvasRef"></canvas>
+
+        @if (_game.Status == RaceStatus.Ready)
+        {
+            <GameOverlay Title="霓虹赛车躲避" ButtonText="开始游戏" OnAction="StartGame">
+            左右变道躲开迎面而来的车 · 速度会越跑越快 · 撞车即结束
+            </GameOverlay>
+        }
+        else if (_game.Status == RaceStatus.Crashed)
+        {
+            <GameOverlay Title="撞车了" IsOver="true" ButtonText="再来一局" OnAction="Restart">
+            跑了 <strong>@_game.Score</strong> 分 · 最高分 <strong>@_game.BestScore</strong>
+                @if (_isNewRecord)
+                {
+                    <span class="record">刷新纪录！</span>
+                }
+            </GameOverlay>
+        }
+    </section>
+
+    <footer class="game-footer">
+        <p class="hint">← → 变道 · 手机点左右半屏或滑动 · R 重新开始</p>
+        <div class="pad">
+            <button type="button" class="pad-key" @onclick="() => Steer(-1)">←</button>
+            <button type="button" class="pad-key" @onclick="Restart">重新开始</button>
+            <button type="button" class="pad-key" @onclick="() => Steer(1)">→</button>
+        </div>
+    </footer>
+</main>
+
+@code {
+    private IReadOnlyList<StatItem> Stats => new StatItem[]
+    {
+        new StatItem("分数", _game.Score),
+        new StatItem("速度", $"{(int)(_game.Speed * 140)}"),
+        new StatItem("最高分", _game.BestScore == 0 ? "—" : _game.BestScore.ToString())
+    };
+
+    private readonly RacerGame _game = new();
+
+    private ElementReference _canvasRef;
+    private IJSObjectReference? _module;
+    private DotNetObjectReference<RacerPage>? _selfReference;
+
+    private double _lastTimestamp;
+    private double _accumulator;
+    private bool _isNewRecord;
+    private bool _initialized;
+
+    private int _hudScoreBucket = -1;
+    private int _hudSpeedBucket = -1;
+    private int _hudBest = -1;
+    private RaceStatus _hudStatus = (RaceStatus)(-1);
+
+    protected override async Task OnAfterRenderAsync(bool firstRender)
+    {
+        if (!firstRender || _initialized)
+        {
+            return;
+        }
+
+        _initialized = true;
+        _selfReference = DotNetObjectReference.Create(this);
+
+        try
+        {
+            _module = await JS.InvokeAsync<IJSObjectReference>("import", "./js/racer.js");
+
+            int best = await _module.InvokeAsync<int>("loadBest");
+            _game.SetBestScore(best);
+
+            await _module.InvokeVoidAsync("init", _canvasRef, _selfReference);
+        }
+        catch (JSException)
+        {
+            // 渲染脚本加载失败时保持界面可用。
+        }
+
+        SyncHud();
+    }
+
+    [JSInvokable]
+    public object OnFrame(double timestamp)
+    {
+        double delta = _lastTimestamp == 0 ? 0 : timestamp - _lastTimestamp;
+        _lastTimestamp = timestamp;
+
+        if (_game.Status == RaceStatus.Running)
+        {
+            _accumulator += Math.Min(delta, 100);
+
+            int guard = 0;
+            while (_accumulator >= 16.6667 && _game.Status == RaceStatus.Running && guard < 8)
+            {
+                _accumulator -= 16.6667;
+                _game.Update(16.6667 / 1000.0);
+                guard++;
+            }
+        }
+        else
+        {
+            _accumulator = 0;
+        }
+
+        SyncHud();
+        return BuildFrame(timestamp);
+    }
+
+    [JSInvokable]
+    public void OnCommand(string command)
+    {
+        switch (command)
+        {
+            case "left":
+                Steer(-1);
+                break;
+            case "right":
+                Steer(1);
+                break;
+            case "restart":
+                Restart();
+                break;
+            case "start":
+                StartGame();
+                break;
+            case "auto-pause":
+                break;
+        }
+    }
+
+    private void Steer(int direction)
+    {
+        if (_game.Status == RaceStatus.Ready)
+        {
+            StartGame();
+            return;
+        }
+
+        if (_game.Status != RaceStatus.Running)
+        {
+            return;
+        }
+
+        if (direction < 0)
+        {
+            _game.MoveLeft();
+        }
+        else
+        {
+            _game.MoveRight();
+        }
+
+        PlaySound("steer");
+    }
+
+    private void StartGame()
+    {
+        _game.Start();
+        _isNewRecord = false;
+        _accumulator = 0;
+        _lastTimestamp = 0;
+        PlaySound("start");
+        SyncHud();
+    }
+
+    private void Restart()
+    {
+        _game.Restart();
+        _isNewRecord = false;
+        _accumulator = 0;
+        _lastTimestamp = 0;
+        SyncHud();
+    }
+
+    private object BuildFrame(double timestamp)
+    {
+        var obstacles = new List<object>(_game.Obstacles.Count);
+        foreach (Obstacle obstacle in _game.Obstacles)
+        {
+            obstacles.Add(new
+            {
+                x = Math.Round(obstacle.X, 3),
+                y = Math.Round(obstacle.Y, 3),
+                c = obstacle.Color
+            });
+        }
+
+        return new
+        {
+            lanes = RacerGame.LaneCount,
+            status = _game.Status.ToString().ToLowerInvariant(),
+            playerX = Math.Round(_game.PlayerX, 3),
+            lane = _game.Lane,
+            scroll = Math.Round(_game.Scroll, 3),
+            speed = Math.Round(_game.Speed, 3),
+            score = _game.Score,
+            time = timestamp,
+            obstacles
+        };
+    }
+
+    private void SyncHud()
+    {
+        int scoreBucket = _game.Score / 5;
+        int speedBucket = (int)(_game.Speed * 140) / 5;
+
+        if (_hudScoreBucket == scoreBucket
+            && _hudSpeedBucket == speedBucket
+            && _hudBest == _game.BestScore
+            && _hudStatus == _game.Status)
+        {
+            return;
+        }
+
+        if (_game.Status == RaceStatus.Crashed && _hudStatus != RaceStatus.Crashed)
+        {
+            _isNewRecord = _game.IsNewRecord;
+            PlaySound("crash");
+            _ = PersistBestAsync();
+        }
+
+        _hudScoreBucket = scoreBucket;
+        _hudSpeedBucket = speedBucket;
+        _hudBest = _game.BestScore;
+        _hudStatus = _game.Status;
+
+        StateHasChanged();
+    }
+
+    private void PlaySound(string kind)
+    {
+        IJSObjectReference? module = _module;
+        if (module is null)
+        {
+            return;
+        }
+
+        _ = InvokeSoundAsync(module, kind);
+    }
+
+    private static async Task InvokeSoundAsync(IJSObjectReference module, string kind)
+    {
+        try
+        {
+            await module.InvokeVoidAsync("playSound", kind);
+        }
+        catch (JSDisconnectedException)
+        {
+            // 页面已卸载，忽略。
+        }
+    }
+
+    private async Task PersistBestAsync()
+    {
+        IJSObjectReference? module = _module;
+        if (module is null)
+        {
+            return;
+        }
+
+        try
+        {
+            await module.InvokeVoidAsync("saveBest", _game.BestScore);
+        }
+        catch (JSDisconnectedException)
+        {
+            // 页面已卸载，忽略。
+        }
+    }
+
+    public async ValueTask DisposeAsync()
+    {
+        IJSObjectReference? module = _module;
+        _module = null;
+
+        if (module is not null)
+        {
+            try
+            {
+                await module.InvokeVoidAsync("dispose");
+                await module.DisposeAsync();
+            }
+            catch (JSDisconnectedException)
+            {
+                // 页面已卸载，忽略。
+            }
+        }
+
+        _selfReference?.Dispose();
+    }
+}
