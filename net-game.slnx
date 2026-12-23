@@ -46,6 +46,7 @@
     <Project Path="src/NetGame.Blackjack/NetGame.Blackjack.csproj" />
     <Project Path="src/NetGame.Rps/NetGame.Rps.csproj" />
     <Project Path="src/NetGame.Typing/NetGame.Typing.csproj" />
+    <Project Path="src/NetGame.Guess/NetGame.Guess.csproj" />
     <Project Path="src/NetGame.Tetris/NetGame.Tetris.csproj" />
   </Folder>
 </Solution>

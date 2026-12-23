@@ -56,5 +56,6 @@ public static class GameCatalog
         new("霓虹二十一点", "Blackjack", 5244, "blackjack"),
         new("霓虹猜拳", "RPS", 5245, "rps"),
         new("霓虹打字测试", "Typing", 5246, "typing"),
+        new("霓虹猜数字", "Guess", 5247, "guess"),
     };
 }

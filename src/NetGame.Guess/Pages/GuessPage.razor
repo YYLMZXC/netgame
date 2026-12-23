@@ -1,0 +1,296 @@
+@using NetGame.Guess.Game
+@inject IJSRuntime JS
+@implements IAsyncDisposable
+
+<PageTitle>霓虹猜数字 · C# 11 + WebAssembly</PageTitle>
+
+<main class="game">
+    <GameHeader Title="霓虹猜数字" Stats="Stats" />
+
+    <section class="board">
+        <canvas class="board-canvas" @ref="_canvasRef"></canvas>
+
+        @if (_game.Status == GuessStatus.Ready)
+        {
+            <GameOverlay Title="霓虹猜数字" ButtonText="开始猜数" OnAction="StartGame">
+            心里想好一个 1~100 的整数 · 每次输入数字按 Enter，会提示大了还是小了 · 用的次数越少越好
+            </GameOverlay>
+        }
+        else if (_game.Status == GuessStatus.Won)
+        {
+            <GameOverlay Title="猜中了" IsOver="true" ButtonText="再来一局" OnAction="StartGame">
+                答案 <strong>@_game.Answer</strong> · 用了 <strong>@_game.Attempts</strong> 次 · 最佳 <strong>@FormatBest</strong>
+                @if (_game.IsNewBest)
+                {
+                    <span class="record">刷新纪录！</span>
+                }
+            </GameOverlay>
+        }
+    </section>
+
+    <footer class="game-footer">
+        <p class="hint">输入数字后按 Enter · Backspace 退格 · Esc 重开 · 剩余区间会实时收窄</p>
+        <div class="pad">
+            <button type="button" class="pad-key pad-submit" disabled="@(_game.Status != GuessStatus.Playing)" @onclick="Submit">提交</button>
+            <button type="button" class="pad-key pad-restart" @onclick="StartGame">重新开始</button>
+        </div>
+    </footer>
+</main>
+
+@code {
+    private IReadOnlyList<StatItem> Stats => new StatItem[]
+    {
+        new StatItem("次数", _game.Attempts),
+        new StatItem("最佳", FormatBest),
+        new StatItem("范围", $"{_game.Low}-{_game.High}")
+    };
+
+    private string FormatBest => _game.BestAttempts == 0 ? "—" : $"{_game.BestAttempts} 次";
+
+    private readonly GuessGame _game = new();
+
+    private ElementReference _canvasRef;
+    private IJSObjectReference? _module;
+    private DotNetObjectReference<GuessPage>? _selfReference;
+
+    private bool _initialized;
+    private string _input = string.Empty;
+
+    private int _hudAttempts = -1;
+    private int _hudBest = -1;
+    private int _hudLow = -1;
+    private int _hudHigh = -1;
+    private GuessStatus _hudStatus = (GuessStatus)(-1);
+    private string _hudInput = string.Empty;
+
+    protected override async Task OnAfterRenderAsync(bool firstRender)
+    {
+        if (!firstRender || _initialized)
+        {
+            return;
+        }
+
+        _initialized = true;
+        _selfReference = DotNetObjectReference.Create(this);
+
+        try
+        {
+            _module = await JS.InvokeAsync<IJSObjectReference>("import", "./js/guess.js");
+            int saved = await _module.InvokeAsync<int>("loadBest");
+            _game.SetBest(saved);
+            await _module.InvokeVoidAsync("init", _canvasRef, _selfReference);
+        }
+        catch (JSException)
+        {
+            // 渲染脚本加载失败时保持界面可用。
+        }
+
+        SyncHud();
+    }
+
+    [JSInvokable]
+    public object OnFrame(double timestamp)
+    {
+        SyncHud();
+
+        var history = new List<object>(_game.History.Count);
+        foreach (GuessRecord record in _game.History)
+        {
+            history.Add(new
+            {
+                value = record.Value,
+                hint = record.Hint.ToString().ToLowerInvariant()
+            });
+        }
+
+        return new
+        {
+            status = _game.Status.ToString().ToLowerInvariant(),
+            input = _input,
+            attempts = _game.Attempts,
+            best = _game.BestAttempts,
+            low = _game.Low,
+            high = _game.High,
+            lastHint = _game.LastHint?.ToString().ToLowerInvariant() ?? string.Empty,
+            lastGuess = _game.LastGuess,
+            answer = _game.Answer,
+            history,
+            time = timestamp
+        };
+    }
+
+    [JSInvokable]
+    public void OnCommand(string command)
+    {
+        if (command.StartsWith("digit:", StringComparison.Ordinal) && command.Length == 7)
+        {
+            AppendDigit(command[6]);
+            StateHasChanged();
+            return;
+        }
+
+        switch (command)
+        {
+            case "enter":
+                Submit();
+                StateHasChanged();
+                break;
+            case "back":
+                if (_input.Length > 0)
+                {
+                    _input = _input[..^1];
+                    PlaySound("back");
+                }
+
+                StateHasChanged();
+                break;
+            case "start":
+            case "restart":
+                StartGame();
+                StateHasChanged();
+                break;
+        }
+    }
+
+    private void StartGame()
+    {
+        _game.Start();
+        _input = string.Empty;
+        PlaySound("start");
+        SyncHud();
+    }
+
+    private void AppendDigit(char digit)
+    {
+        if (_game.Status != GuessStatus.Playing || digit < '0' || digit > '9' || _input.Length >= 3)
+        {
+            return;
+        }
+
+        if (_input == "0")
+        {
+            _input = digit.ToString();
+        }
+        else
+        {
+            _input += digit;
+        }
+
+        PlaySound("type");
+    }
+
+    private void Submit()
+    {
+        if (_game.Status != GuessStatus.Playing)
+        {
+            return;
+        }
+
+        if (!int.TryParse(_input, out int value) || value < GuessGame.MinNumber || value > GuessGame.MaxNumber)
+        {
+            PlaySound("reject");
+            return;
+        }
+
+        GuessHint? hint = _game.Guess(value);
+        _input = string.Empty;
+
+        PlaySound(hint switch
+        {
+            GuessHint.Correct => "win",
+            GuessHint.Low => "low",
+            GuessHint.High => "high",
+            _ => "reject"
+        });
+
+        if (_game.Status == GuessStatus.Won)
+        {
+            _ = PersistBestAsync();
+        }
+
+        SyncHud();
+    }
+
+    private void SyncHud()
+    {
+        if (_hudAttempts == _game.Attempts
+            && _hudBest == _game.BestAttempts
+            && _hudLow == _game.Low
+            && _hudHigh == _game.High
+            && _hudStatus == _game.Status
+            && _hudInput == _input)
+        {
+            return;
+        }
+
+        _hudAttempts = _game.Attempts;
+        _hudBest = _game.BestAttempts;
+        _hudLow = _game.Low;
+        _hudHigh = _game.High;
+        _hudStatus = _game.Status;
+        _hudInput = _input;
+        StateHasChanged();
+    }
+
+    private void PlaySound(string kind)
+    {
+        IJSObjectReference? module = _module;
+        if (module is null)
+        {
+            return;
+        }
+
+        _ = InvokeSoundAsync(module, kind);
+    }
+
+    private static async Task InvokeSoundAsync(IJSObjectReference module, string kind)
+    {
+        try
+        {
+            await module.InvokeVoidAsync("playSound", kind);
+        }
+        catch (JSDisconnectedException)
+        {
+            // 页面已卸载，忽略。
+        }
+    }
+
+    private async Task PersistBestAsync()
+    {
+        IJSObjectReference? module = _module;
+        if (module is null)
+        {
+            return;
+        }
+
+        try
+        {
+            await module.InvokeVoidAsync("saveBest", _game.BestAttempts);
+        }
+        catch (JSDisconnectedException)
+        {
+            // 页面已卸载，忽略。
+        }
+    }
+
+    public async ValueTask DisposeAsync()
+    {
+        IJSObjectReference? module = _module;
+        _module = null;
+
+        if (module is not null)
+        {
+            try
+            {
+                await module.InvokeVoidAsync("dispose");
+                await module.DisposeAsync();
+            }
+            catch (JSDisconnectedException)
+            {
+                // 页面已卸载，忽略。
+            }
+        }
+
+        _selfReference?.Dispose();
+    }
+}
