@@ -1,0 +1,376 @@
+@using NetGame.Link.Game
+@inject IJSRuntime JS
+@implements IAsyncDisposable
+
+<PageTitle>霓虹连连看 · C# 11 + WebAssembly</PageTitle>
+
+<main class="game">
+    <GameHeader Title="霓虹连连看" Stats="Stats" />
+
+    <section class="board">
+        <canvas class="board-canvas" @ref="_canvasRef"></canvas>
+
+        @if (_game.Status == LinkStatus.Ready)
+        {
+            <GameOverlay Title="霓虹连连看" ButtonText="开始游戏" OnAction="StartGame">
+            点两张相同图案，能用不超过两个拐点的折线连起来就消掉 · 折线可以绕棋盘外一圈 · 清空或时间耗尽收工
+            </GameOverlay>
+        }
+        else if (_game.Status == LinkStatus.Cleared)
+        {
+            <GameOverlay Title="全部清空" IsOver="true" ButtonText="再来一局" OnAction="Restart">
+            清掉 <strong>@_game.ClearedPairs</strong> 对，用时 <strong>@UsedSeconds</strong> 秒 · 得分 <strong>@_game.Score</strong>
+                @if (_isNewRecord)
+                {
+                    <span class="record">刷新纪录！</span>
+                }
+            </GameOverlay>
+        }
+        else if (_game.Status == LinkStatus.TimeUp)
+        {
+            <GameOverlay Title="时间到" IsOver="true" ButtonText="再来一局" OnAction="Restart">
+            还剩 <strong>@_game.RemainingPairs</strong> 对没连上 · 本局 <strong>@_game.Score</strong> 分 · 最高分 <strong>@_game.BestScore</strong>
+                @if (_isNewRecord)
+                {
+                    <span class="record">刷新纪录！</span>
+                }
+            </GameOverlay>
+        }
+    </section>
+
+    <footer class="game-footer">
+        <p class="hint">点两张相同图案连线 · 剩余 @_game.RemainingPairs 对 · 连击 @_game.Combo · H 提示 S 打乱 R 重开</p>
+        <div class="pad">
+            <button type="button" class="pad-key" @onclick="Hint">提示 −3s</button>
+            <button type="button" class="pad-key" @onclick="Shuffle">打乱 −5s</button>
+            <button type="button" class="pad-key" @onclick="Restart">重新开始</button>
+        </div>
+    </footer>
+</main>
+
+@code {
+    private IReadOnlyList<StatItem> Stats => new StatItem[]
+    {
+        new StatItem("分数", _game.Score),
+        new StatItem("时间", $"{Math.Ceiling(_game.TimeLeft)}s"),
+        new StatItem("最高分", _game.BestScore == 0 ? "—" : _game.BestScore.ToString())
+    };
+
+    private string UsedSeconds => Math.Max(0, (int)Math.Round(LinkGame.RoundSeconds - _game.TimeLeft)).ToString();
+
+    private readonly LinkGame _game = new();
+
+    private ElementReference _canvasRef;
+    private IJSObjectReference? _module;
+    private DotNetObjectReference<LinkPage>? _selfReference;
+
+    private double _lastTimestamp;
+    private double _accumulator;
+    private bool _isNewRecord;
+    private bool _initialized;
+
+    private int _hudScore = -1;
+    private int _hudSeconds = -1;
+    private int _hudBest = -1;
+    private int _hudPairs = -1;
+    private LinkStatus _hudStatus = (LinkStatus)(-1);
+
+    protected override async Task OnAfterRenderAsync(bool firstRender)
+    {
+        if (!firstRender || _initialized)
+        {
+            return;
+        }
+
+        _initialized = true;
+        _selfReference = DotNetObjectReference.Create(this);
+
+        try
+        {
+            _module = await JS.InvokeAsync<IJSObjectReference>("import", "./js/link.js");
+
+            int best = await _module.InvokeAsync<int>("loadBest");
+            _game.SetBestScore(best);
+
+            await _module.InvokeVoidAsync("init", _canvasRef, _selfReference);
+        }
+        catch (JSException)
+        {
+            // 渲染脚本加载失败时保持界面可用。
+        }
+
+        SyncHud();
+    }
+
+    [JSInvokable]
+    public object OnFrame(double timestamp)
+    {
+        double delta = _lastTimestamp == 0 ? 0 : timestamp - _lastTimestamp;
+        _lastTimestamp = timestamp;
+
+        if (_game.Status == LinkStatus.Running)
+        {
+            _accumulator += Math.Min(delta, 120);
+
+            int guard = 0;
+            while (_accumulator >= 16.6667 && _game.Status == LinkStatus.Running && guard < 8)
+            {
+                _accumulator -= 16.6667;
+                _game.Update(16.6667 / 1000.0);
+                guard++;
+            }
+        }
+        else
+        {
+            _accumulator = 0;
+        }
+
+        SyncHud();
+        return BuildFrame(timestamp);
+    }
+
+    [JSInvokable]
+    public void OnCommand(string command)
+    {
+        if (command.StartsWith("pick:", StringComparison.Ordinal))
+        {
+            if (int.TryParse(command.Substring(5), out int index))
+            {
+                Pick(index);
+            }
+
+            return;
+        }
+
+        switch (command)
+        {
+            case "hint":
+                Hint();
+                break;
+            case "shuffle":
+                Shuffle();
+                break;
+            case "restart":
+                Restart();
+                break;
+            case "start":
+                StartGame();
+                break;
+            case "auto-pause":
+                break;
+        }
+    }
+
+    private void Pick(int index)
+    {
+        if (_game.Status == LinkStatus.Ready)
+        {
+            StartGame();
+            return;
+        }
+
+        if (_game.Status != LinkStatus.Running)
+        {
+            return;
+        }
+
+        switch (_game.Pick(index))
+        {
+            case PickOutcome.Selected:
+                PlaySound("select");
+                break;
+            case PickOutcome.Matched:
+                PlaySound(_game.Status == LinkStatus.Cleared ? "over" : "match");
+                break;
+            case PickOutcome.Blocked:
+                PlaySound("block");
+                break;
+            case PickOutcome.Switched:
+                PlaySound("select");
+                break;
+            case PickOutcome.Deselected:
+                PlaySound("cancel");
+                break;
+        }
+
+        SyncHud();
+    }
+
+    private void Hint()
+    {
+        if (_game.Status == LinkStatus.Ready)
+        {
+            StartGame();
+            return;
+        }
+
+        if (_game.Hint())
+        {
+            PlaySound("hint");
+        }
+        else
+        {
+            PlaySound("block");
+        }
+
+        SyncHud();
+    }
+
+    private void Shuffle()
+    {
+        if (_game.Status == LinkStatus.Ready)
+        {
+            StartGame();
+            return;
+        }
+
+        if (_game.ShuffleBoard())
+        {
+            PlaySound("shuffle");
+        }
+
+        SyncHud();
+    }
+
+    private void StartGame()
+    {
+        _game.Start();
+        _isNewRecord = false;
+        _accumulator = 0;
+        _lastTimestamp = 0;
+        PlaySound("start");
+        SyncHud();
+    }
+
+    private void Restart()
+    {
+        _game.Restart();
+        _isNewRecord = false;
+        _accumulator = 0;
+        _lastTimestamp = 0;
+        SyncHud();
+    }
+
+    private object BuildFrame(double timestamp)
+    {
+        int count = _game.CellCount;
+        var cells = new int[count];
+        for (int i = 0; i < count; i++)
+        {
+            cells[i] = _game.KindAt(i);
+        }
+
+        var path = new List<object>(_game.Path.Count);
+        foreach (GridPoint point in _game.Path)
+        {
+            path.Add(new { x = point.X, y = point.Y });
+        }
+
+        return new
+        {
+            cols = LinkGame.Columns,
+            rows = LinkGame.Rows,
+            status = _game.Status.ToString().ToLowerInvariant(),
+            selected = _game.Selected,
+            hintA = _game.HintA,
+            hintB = _game.HintB,
+            hintTime = Math.Round(_game.HintTime, 2),
+            effect = Math.Round(Math.Clamp(_game.EffectTime / LinkGame.EffectSeconds, 0, 1), 2),
+            combo = _game.Combo,
+            time = timestamp,
+            cells,
+            path
+        };
+    }
+
+    private void SyncHud()
+    {
+        int seconds = (int)Math.Ceiling(_game.TimeLeft);
+
+        if (_hudScore == _game.Score
+            && _hudSeconds == seconds
+            && _hudBest == _game.BestScore
+            && _hudPairs == _game.RemainingPairs
+            && _hudStatus == _game.Status)
+        {
+            return;
+        }
+
+        if ((_game.Status == LinkStatus.Cleared || _game.Status == LinkStatus.TimeUp)
+            && _hudStatus != _game.Status)
+        {
+            _isNewRecord = _game.IsNewRecord;
+            _ = PersistBestAsync();
+        }
+
+        _hudScore = _game.Score;
+        _hudSeconds = seconds;
+        _hudBest = _game.BestScore;
+        _hudPairs = _game.RemainingPairs;
+        _hudStatus = _game.Status;
+
+        StateHasChanged();
+    }
+
+    private void PlaySound(string kind)
+    {
+        IJSObjectReference? module = _module;
+        if (module is null)
+        {
+            return;
+        }
+
+        _ = InvokeSoundAsync(module, kind);
+    }
+
+    private static async Task InvokeSoundAsync(IJSObjectReference module, string kind)
+    {
+        try
+        {
+            await module.InvokeVoidAsync("playSound", kind);
+        }
+        catch (JSDisconnectedException)
+        {
+            // 页面已卸载，忽略。
+        }
+    }
+
+    private async Task PersistBestAsync()
+    {
+        IJSObjectReference? module = _module;
+        if (module is null)
+        {
+            return;
+        }
+
+        try
+        {
+            await module.InvokeVoidAsync("saveBest", _game.BestScore);
+        }
+        catch (JSDisconnectedException)
+        {
+            // 页面已卸载，忽略。
+        }
+    }
+
+    public async ValueTask DisposeAsync()
+    {
+        IJSObjectReference? module = _module;
+        _module = null;
+
+        if (module is not null)
+        {
+            try
+            {
+                await module.InvokeVoidAsync("dispose");
+                await module.DisposeAsync();
+            }
+            catch (JSDisconnectedException)
+            {
+                // 页面已卸载，忽略。
+            }
+        }
+
+        _selfReference?.Dispose();
+    }
+}
