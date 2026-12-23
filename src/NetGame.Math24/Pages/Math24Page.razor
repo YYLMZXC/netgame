@@ -1,0 +1,319 @@
+@using NetGame.Math24.Game
+@inject IJSRuntime JS
+@implements IAsyncDisposable
+
+<PageTitle>霓虹24点 · C# 11 + WebAssembly</PageTitle>
+
+<main class="game">
+    <GameHeader Title="霓虹24点" Stats="Stats" />
+
+    <section class="board">
+        <canvas class="board-canvas" @ref="_canvasRef"></canvas>
+
+        @if (_game.Status == Math24Status.Ready)
+        {
+            <GameOverlay Title="霓虹24点" ButtonText="开始游戏" OnAction="StartGame">
+            用 + - × ÷ 和括号把 4 张牌凑成 24 · 每张牌必须且只能用一次 · 解出局数越多越好
+            </GameOverlay>
+        }
+        else if (_game.Status == Math24Status.Won)
+        {
+            <GameOverlay Title="凑成 24 了" IsOver="true" ButtonText="下一局" OnAction="StartGame">
+                用了 <strong>@_game.Attempts</strong> 次 · 累计解出 <strong>@_game.Solved</strong> 局 · 最佳 <strong>@FormatBest</strong>
+                @if (_game.IsNewBest)
+                {
+                    <span class="record">刷新纪录！</span>
+                }
+            </GameOverlay>
+        }
+    </section>
+
+    <footer class="game-footer">
+        <p class="hint">键盘输入表达式 · Enter 提交 · Backspace 退格 · Esc 下一局 · 点击棋盘也可开始</p>
+        <div class="pad">
+            <button type="button" class="pad-key pad-submit" disabled="@(_game.Status != Math24Status.Playing)" @onclick="Submit">提交</button>
+            <button type="button" class="pad-key pad-hint" disabled="@(_game.Status != Math24Status.Playing)" @onclick="ShowHint">提示</button>
+            <button type="button" class="pad-key pad-skip" disabled="@(_game.Status != Math24Status.Playing)" @onclick="SkipHand">换一题</button>
+            <button type="button" class="pad-key pad-restart" @onclick="StartGame">重新开始</button>
+        </div>
+    </footer>
+</main>
+
+@code {
+    private IReadOnlyList<StatItem> Stats => new StatItem[]
+    {
+        new StatItem("已解", _game.Solved),
+        new StatItem("最佳", FormatBest),
+        new StatItem("尝试", _game.Attempts)
+    };
+
+    private string FormatBest => _game.BestSolved == 0 ? "—" : $"{_game.BestSolved} 局";
+
+    private readonly Math24Game _game = new();
+
+    private ElementReference _canvasRef;
+    private IJSObjectReference? _module;
+    private DotNetObjectReference<Math24Page>? _selfReference;
+
+    private bool _initialized;
+    private string _input = string.Empty;
+
+    private int _hudSolved = -1;
+    private int _hudBest = -1;
+    private int _hudAttempts = -1;
+    private Math24Status _hudStatus = (Math24Status)(-1);
+    private string _hudInput = string.Empty;
+
+    protected override async Task OnAfterRenderAsync(bool firstRender)
+    {
+        if (!firstRender || _initialized)
+        {
+            return;
+        }
+
+        _initialized = true;
+        _selfReference = DotNetObjectReference.Create(this);
+
+        try
+        {
+            _module = await JS.InvokeAsync<IJSObjectReference>("import", "./js/math24.js");
+            int saved = await _module.InvokeAsync<int>("loadBest");
+            _game.SetBest(saved);
+            await _module.InvokeVoidAsync("init", _canvasRef, _selfReference);
+        }
+        catch (JSException)
+        {
+            // 渲染脚本加载失败时保持界面可用。
+        }
+
+        SyncHud();
+    }
+
+    [JSInvokable]
+    public object OnFrame(double timestamp)
+    {
+        SyncHud();
+
+        var hand = new int[_game.Hand.Count];
+        for (int i = 0; i < _game.Hand.Count; i++)
+        {
+            hand[i] = _game.Hand[i];
+        }
+
+        return new
+        {
+            status = _game.Status.ToString().ToLowerInvariant(),
+            hand,
+            input = _input,
+            solved = _game.Solved,
+            best = _game.BestSolved,
+            attempts = _game.Attempts,
+            lastResult = _game.LastResult?.ToString().ToLowerInvariant() ?? string.Empty,
+            hint = _game.LastHint ?? string.Empty,
+            time = timestamp
+        };
+    }
+
+    [JSInvokable]
+    public void OnCommand(string command)
+    {
+        if (command.StartsWith("key:", StringComparison.Ordinal) && command.Length == 5)
+        {
+            AppendChar(command[4]);
+            StateHasChanged();
+            return;
+        }
+
+        switch (command)
+        {
+            case "enter":
+                Submit();
+                StateHasChanged();
+                break;
+            case "back":
+                if (_input.Length > 0)
+                {
+                    _input = _input[..^1];
+                    PlaySound("back");
+                }
+
+                StateHasChanged();
+                break;
+            case "hint":
+                ShowHint();
+                StateHasChanged();
+                break;
+            case "skip":
+                SkipHand();
+                StateHasChanged();
+                break;
+            case "start":
+            case "restart":
+                StartGame();
+                StateHasChanged();
+                break;
+        }
+    }
+
+    private void StartGame()
+    {
+        _game.Start();
+        _input = string.Empty;
+        PlaySound("start");
+        SyncHud();
+    }
+
+    private void SkipHand()
+    {
+        if (_game.Status != Math24Status.Playing)
+        {
+            return;
+        }
+
+        _game.RevealSolution();
+        _game.Start();
+        _input = string.Empty;
+        PlaySound("skip");
+        SyncHud();
+    }
+
+    private void ShowHint()
+    {
+        if (_game.Status != Math24Status.Playing)
+        {
+            return;
+        }
+
+        _game.RevealSolution();
+        PlaySound("hint");
+        SyncHud();
+    }
+
+    private void AppendChar(char ch)
+    {
+        if (_game.Status != Math24Status.Playing)
+        {
+            return;
+        }
+
+        bool allowed = ch >= '0' && ch <= '9' || ch == '+' || ch == '-' || ch == '*' || ch == '/' || ch == '(' || ch == ')';
+        if (!allowed || _input.Length >= 24)
+        {
+            return;
+        }
+
+        _input += ch;
+        PlaySound("type");
+    }
+
+    private void Submit()
+    {
+        if (_game.Status != Math24Status.Playing)
+        {
+            return;
+        }
+
+        SolveResult result = _game.TrySolve(_input);
+
+        PlaySound(result switch
+        {
+            SolveResult.Correct => "win",
+            SolveResult.Not24 => "wrong",
+            SolveResult.WrongNumbers => "wrong",
+            SolveResult.InvalidFormat => "reject",
+            _ => "reject"
+        });
+
+        if (result == SolveResult.Correct)
+        {
+            _ = PersistBestAsync();
+        }
+        else if (result is SolveResult.Not24 or SolveResult.WrongNumbers)
+        {
+            _input = string.Empty;
+        }
+
+        SyncHud();
+    }
+
+    private void SyncHud()
+    {
+        if (_hudSolved == _game.Solved
+            && _hudBest == _game.BestSolved
+            && _hudAttempts == _game.Attempts
+            && _hudStatus == _game.Status
+            && _hudInput == _input)
+        {
+            return;
+        }
+
+        _hudSolved = _game.Solved;
+        _hudBest = _game.BestSolved;
+        _hudAttempts = _game.Attempts;
+        _hudStatus = _game.Status;
+        _hudInput = _input;
+        StateHasChanged();
+    }
+
+    private void PlaySound(string kind)
+    {
+        IJSObjectReference? module = _module;
+        if (module is null)
+        {
+            return;
+        }
+
+        _ = InvokeSoundAsync(module, kind);
+    }
+
+    private static async Task InvokeSoundAsync(IJSObjectReference module, string kind)
+    {
+        try
+        {
+            await module.InvokeVoidAsync("playSound", kind);
+        }
+        catch (JSDisconnectedException)
+        {
+            // 页面已卸载，忽略。
+        }
+    }
+
+    private async Task PersistBestAsync()
+    {
+        IJSObjectReference? module = _module;
+        if (module is null)
+        {
+            return;
+        }
+
+        try
+        {
+            await module.InvokeVoidAsync("saveBest", _game.BestSolved);
+        }
+        catch (JSDisconnectedException)
+        {
+            // 页面已卸载，忽略。
+        }
+    }
+
+    public async ValueTask DisposeAsync()
+    {
+        IJSObjectReference? module = _module;
+        _module = null;
+
+        if (module is not null)
+        {
+            try
+            {
+                await module.InvokeVoidAsync("dispose");
+                await module.DisposeAsync();
+            }
+            catch (JSDisconnectedException)
+            {
+                // 页面已卸载，忽略。
+            }
+        }
+
+        _selfReference?.Dispose();
+    }
+}
