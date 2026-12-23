@@ -1,0 +1,324 @@
+@using NetGame.WaterSort.Game
+@inject IJSRuntime JS
+@implements IAsyncDisposable
+
+<PageTitle>霓虹倒水排序 · C# 11 + WebAssembly</PageTitle>
+
+<main class="game">
+    <GameHeader Title="霓虹倒水排序" Stats="Stats" />
+
+    <section class="board">
+        <canvas class="board-canvas" @ref="_canvasRef"></canvas>
+
+        @if (_game.Status == WaterSortStatus.Ready)
+        {
+            <GameOverlay Title="霓虹倒水排序" ButtonText="开始倒水" OnAction="StartGame">
+            每瓶最多四格液体 · 先点源瓶再点目标瓶，只能把同色且连续的上层液体倒进空瓶或顶部同色的瓶子 · 把每瓶都倒成单色即过关，步数越少越好
+            </GameOverlay>
+        }
+        else if (_game.Status == WaterSortStatus.Over)
+        {
+            <GameOverlay Title="全部理顺了" IsOver="true" ButtonText="再来一局" OnAction="StartGame">
+                @WaterSortGame.DifficultyName(_game.Difficulty) · 用了 <strong>@_game.Moves</strong> 步 · 最佳 <strong>@FormatBest</strong>
+                @if (_isNewBest)
+                {
+                    <span class="record">刷新纪录！</span>
+                }
+            </GameOverlay>
+        }
+    </section>
+
+    <footer class="game-footer">
+        <p class="hint">点瓶子选源再点目标 · 空瓶可以接任意颜色 · 1–8 选瓶 · U 撤销 · R 重开</p>
+        <div class="pad pad-diff">
+            <button type="button" class="pad-key @(DifficultyClass(WaterSortDifficulty.Easy))" @onclick="() => SetDifficulty(WaterSortDifficulty.Easy)">4 色</button>
+            <button type="button" class="pad-key @(DifficultyClass(WaterSortDifficulty.Normal))" @onclick="() => SetDifficulty(WaterSortDifficulty.Normal)">5 色</button>
+            <button type="button" class="pad-key @(DifficultyClass(WaterSortDifficulty.Hard))" @onclick="() => SetDifficulty(WaterSortDifficulty.Hard)">6 色</button>
+        </div>
+        <div class="pad">
+            <button type="button" class="pad-key" disabled="@(!_game.CanUndo)" @onclick="Undo">撤销</button>
+            <button type="button" class="pad-key pad-restart" @onclick="StartGame">重新开始</button>
+        </div>
+    </footer>
+</main>
+
+@code {
+    private IReadOnlyList<StatItem> Stats => new StatItem[]
+    {
+        new StatItem("步数", _game.Moves),
+        new StatItem("最佳", FormatBest),
+        new StatItem("难度", WaterSortGame.DifficultyName(_game.Difficulty))
+    };
+
+    private string FormatBest => _game.BestMoves == 0 ? "—" : $"{_game.BestMoves} 步";
+
+    private readonly WaterSortGame _game = new();
+
+    private ElementReference _canvasRef;
+    private IJSObjectReference? _module;
+    private DotNetObjectReference<WaterSortPage>? _selfReference;
+
+    private bool _isNewBest;
+    private bool _initialized;
+
+    private int _hudMoves = -1;
+    private int _hudBest = -1;
+    private int _hudSelected = -2;
+    private WaterSortDifficulty _hudDifficulty = (WaterSortDifficulty)(-1);
+    private WaterSortStatus _hudStatus = (WaterSortStatus)(-1);
+
+    protected override async Task OnAfterRenderAsync(bool firstRender)
+    {
+        if (!firstRender || _initialized)
+        {
+            return;
+        }
+
+        _initialized = true;
+        _selfReference = DotNetObjectReference.Create(this);
+
+        try
+        {
+            _module = await JS.InvokeAsync<IJSObjectReference>("import", "./js/watersort.js");
+            string saved = await _module.InvokeAsync<string>("loadBest");
+            ApplyBest(saved);
+            await _module.InvokeVoidAsync("init", _canvasRef, _selfReference);
+        }
+        catch (JSException)
+        {
+            // 渲染脚本加载失败时保持界面可用。
+        }
+
+        SyncHud();
+    }
+
+    private void ApplyBest(string raw)
+    {
+        string[] parts = raw.Split('|');
+        if (parts.Length != 3)
+        {
+            return;
+        }
+
+        if (int.TryParse(parts[0], out int easy)
+            && int.TryParse(parts[1], out int normal)
+            && int.TryParse(parts[2], out int hard))
+        {
+            _game.SetBestMoves(easy, normal, hard);
+        }
+    }
+
+    [JSInvokable]
+    public object OnFrame(double timestamp)
+    {
+        SyncHud();
+        return BuildFrame(timestamp);
+    }
+
+    [JSInvokable]
+    public void OnCommand(string command)
+    {
+        if (command.StartsWith("bottle:", StringComparison.Ordinal))
+        {
+            if (int.TryParse(command.AsSpan(7), out int index))
+            {
+                HandleOutcome(_game.TapBottle(index));
+            }
+
+            StateHasChanged();
+            return;
+        }
+
+        if (command.StartsWith("difficulty:", StringComparison.Ordinal))
+        {
+            if (int.TryParse(command.AsSpan(11), out int level) && level >= 0 && level < WaterSortGame.DifficultyCount)
+            {
+                SetDifficulty((WaterSortDifficulty)level);
+            }
+
+            StateHasChanged();
+            return;
+        }
+
+        switch (command)
+        {
+            case "start":
+            case "restart":
+                StartGame();
+                StateHasChanged();
+                break;
+            case "undo":
+                Undo();
+                StateHasChanged();
+                break;
+        }
+    }
+
+    private void StartGame()
+    {
+        _game.Start(_game.Difficulty);
+        _isNewBest = false;
+        PlaySound("start");
+        SyncHud();
+    }
+
+    private void SetDifficulty(WaterSortDifficulty difficulty)
+    {
+        _game.Start(difficulty);
+        _isNewBest = false;
+        PlaySound("start");
+        SyncHud();
+    }
+
+    private string DifficultyClass(WaterSortDifficulty difficulty) =>
+        _game.Difficulty == difficulty ? "pad-key is-active" : "pad-key";
+
+    private void Undo()
+    {
+        if (_game.Undo())
+        {
+            PlaySound("undo");
+        }
+        else
+        {
+            PlaySound("reject");
+        }
+
+        SyncHud();
+    }
+
+    private void HandleOutcome(WaterSortOutcome outcome)
+    {
+        switch (outcome)
+        {
+            case WaterSortOutcome.Selected:
+                PlaySound("select");
+                break;
+            case WaterSortOutcome.Deselected:
+                PlaySound("undo");
+                break;
+            case WaterSortOutcome.Poured:
+                PlaySound("pour");
+                break;
+            case WaterSortOutcome.Completed:
+                PlaySound("win");
+                _isNewBest = _game.IsNewBest;
+                _ = PersistBestAsync();
+                break;
+            case WaterSortOutcome.Rejected:
+                PlaySound("reject");
+                break;
+            default:
+                return;
+        }
+
+        SyncHud();
+    }
+
+    private object BuildFrame(double timestamp)
+    {
+        var bottles = new List<int[]>(_game.Bottles.Count);
+        foreach (List<int> bottle in _game.Bottles)
+        {
+            bottles.Add(bottle.ToArray());
+        }
+
+        return new
+        {
+            status = _game.Status.ToString().ToLowerInvariant(),
+            difficulty = (int)_game.Difficulty,
+            colors = _game.ColorCount,
+            moves = _game.Moves,
+            best = _game.BestMoves,
+            selected = _game.Selected,
+            bottles,
+            time = timestamp
+        };
+    }
+
+    private void SyncHud()
+    {
+        if (_hudMoves == _game.Moves
+            && _hudBest == _game.BestMoves
+            && _hudSelected == _game.Selected
+            && _hudDifficulty == _game.Difficulty
+            && _hudStatus == _game.Status)
+        {
+            return;
+        }
+
+        _hudMoves = _game.Moves;
+        _hudBest = _game.BestMoves;
+        _hudSelected = _game.Selected;
+        _hudDifficulty = _game.Difficulty;
+        _hudStatus = _game.Status;
+
+        StateHasChanged();
+    }
+
+    private void PlaySound(string kind)
+    {
+        IJSObjectReference? module = _module;
+        if (module is null)
+        {
+            return;
+        }
+
+        _ = InvokeSoundAsync(module, kind);
+    }
+
+    private static async Task InvokeSoundAsync(IJSObjectReference module, string kind)
+    {
+        try
+        {
+            await module.InvokeVoidAsync("playSound", kind);
+        }
+        catch (JSDisconnectedException)
+        {
+            // 页面已卸载，忽略。
+        }
+    }
+
+    private async Task PersistBestAsync()
+    {
+        IJSObjectReference? module = _module;
+        if (module is null)
+        {
+            return;
+        }
+
+        try
+        {
+            await module.InvokeVoidAsync(
+                "saveBest",
+                _game.BestMovesOf(WaterSortDifficulty.Easy),
+                _game.BestMovesOf(WaterSortDifficulty.Normal),
+                _game.BestMovesOf(WaterSortDifficulty.Hard));
+        }
+        catch (JSDisconnectedException)
+        {
+            // 页面已卸载，忽略。
+        }
+    }
+
+    public async ValueTask DisposeAsync()
+    {
+        IJSObjectReference? module = _module;
+        _module = null;
+
+        if (module is not null)
+        {
+            try
+            {
+                await module.InvokeVoidAsync("dispose");
+                await module.DisposeAsync();
+            }
+            catch (JSDisconnectedException)
+            {
+                // 页面已卸载，忽略。
+            }
+        }
+
+        _selfReference?.Dispose();
+    }
+}
