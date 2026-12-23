@@ -1,0 +1,250 @@
+@using NetGame.Simon.Game
+@inject IJSRuntime JS
+@implements IAsyncDisposable
+
+<PageTitle>霓虹西蒙记忆 · C# 11 + WebAssembly</PageTitle>
+
+<main class="game">
+    <GameHeader Title="霓虹西蒙记忆" Stats="Stats" />
+
+    <section class="board">
+        <canvas class="board-canvas" @ref="_canvasRef"></canvas>
+
+        @if (_game.Phase == SimonPhase.Ready)
+        {
+            <GameOverlay Title="霓虹西蒙记忆" ButtonText="开始游戏" OnAction="StartGame">
+            四个灯键按顺序亮起，记住顺序再依次点回去 · 每过一轮序列加长、节奏加快 · 按错一个就结束，最高轮数保存在浏览器
+            </GameOverlay>
+        }
+        else if (_game.Phase == SimonPhase.Over)
+        {
+            <GameOverlay Title="按错了" IsOver="true" ButtonText="再来一局" OnAction="StartGame">
+                序列长度 <strong>@_game.Round</strong> · 过关 <strong>@_game.ClearedRounds</strong> 轮 · 最佳 <strong>@_game.BestRound</strong> 轮
+                @if (_isNewBest)
+                {
+                    <span class="record">刷新纪录！</span>
+                }
+            </GameOverlay>
+        }
+    </section>
+
+    <footer class="game-footer">
+        <p class="hint">点亮顺序记忆 · 点灯键或按 1/2/3/4 依次输入 · R 重新开始 · 播放期间请输入等待</p>
+        <div class="pad">
+            <button type="button" class="pad-key pad-restart" @onclick="StartGame">重新开始</button>
+        </div>
+    </footer>
+</main>
+
+@code {
+    private IReadOnlyList<StatItem> Stats => new StatItem[]
+    {
+        new StatItem("序列", _game.Round),
+        new StatItem("过关", _game.ClearedRounds),
+        new StatItem("最佳", _game.BestRound == 0 ? "—" : $"{_game.BestRound} 轮")
+    };
+
+    private readonly SimonGame _game = new();
+
+    private ElementReference _canvasRef;
+    private IJSObjectReference? _module;
+    private DotNetObjectReference<SimonPage>? _selfReference;
+
+    private bool _isNewBest;
+    private bool _initialized;
+    private double _lastTimestamp;
+
+    private int _hudRound = -1;
+    private int _hudCleared = -1;
+    private int _hudBest = -1;
+    private SimonPhase _hudPhase = (SimonPhase)(-1);
+
+    protected override async Task OnAfterRenderAsync(bool firstRender)
+    {
+        if (!firstRender || _initialized)
+        {
+            return;
+        }
+
+        _initialized = true;
+        _selfReference = DotNetObjectReference.Create(this);
+
+        try
+        {
+            _module = await JS.InvokeAsync<IJSObjectReference>("import", "./js/simon.js");
+            int best = await _module.InvokeAsync<int>("loadBest");
+            _game.SetBest(best);
+            await _module.InvokeVoidAsync("init", _canvasRef, _selfReference);
+        }
+        catch (JSException)
+        {
+            // 渲染脚本加载失败时保持界面可用。
+        }
+
+        SyncHud();
+    }
+
+    [JSInvokable]
+    public object OnFrame(double timestamp)
+    {
+        if (_lastTimestamp > 0 && timestamp > _lastTimestamp)
+        {
+            _game.Update((timestamp - _lastTimestamp) / 1000.0);
+        }
+
+        _lastTimestamp = timestamp;
+        SyncHud();
+        return BuildFrame(timestamp);
+    }
+
+    [JSInvokable]
+    public void OnCommand(string command)
+    {
+        if (command.StartsWith("pad:", StringComparison.Ordinal))
+        {
+            if (int.TryParse(command.AsSpan(4), out int pad))
+            {
+                HandleOutcome(_game.Tap(pad));
+            }
+
+            StateHasChanged();
+            return;
+        }
+
+        switch (command)
+        {
+            case "start":
+            case "restart":
+                StartGame();
+                StateHasChanged();
+                break;
+        }
+    }
+
+    private void StartGame()
+    {
+        _game.Start();
+        _isNewBest = false;
+        PlaySound("start");
+        SyncHud();
+    }
+
+    private void HandleOutcome(SimonOutcome outcome)
+    {
+        switch (outcome)
+        {
+            case SimonOutcome.Wrong:
+                PlaySound("wrong");
+                _ = PersistBestAsync();
+                break;
+            case SimonOutcome.RoundCleared:
+                PlaySound("clear");
+                _isNewBest = _game.IsNewBest;
+                _ = PersistBestAsync();
+                break;
+            case SimonOutcome.Rejected:
+                PlaySound("reject");
+                break;
+            default:
+                return;
+        }
+
+        SyncHud();
+    }
+
+    private object BuildFrame(double timestamp)
+    {
+        return new
+        {
+            phase = _game.Phase.ToString().ToLowerInvariant(),
+            round = _game.Round,
+            cleared = _game.ClearedRounds,
+            best = _game.BestRound,
+            activePad = _game.ActivePad,
+            flashPad = _game.FlashPad,
+            flash = _game.FlashAmount,
+            progress = _game.InputProgress,
+            time = timestamp
+        };
+    }
+
+    private void SyncHud()
+    {
+        if (_hudRound == _game.Round
+            && _hudCleared == _game.ClearedRounds
+            && _hudBest == _game.BestRound
+            && _hudPhase == _game.Phase)
+        {
+            return;
+        }
+
+        _hudRound = _game.Round;
+        _hudCleared = _game.ClearedRounds;
+        _hudBest = _game.BestRound;
+        _hudPhase = _game.Phase;
+
+        StateHasChanged();
+    }
+
+    private void PlaySound(string kind)
+    {
+        IJSObjectReference? module = _module;
+        if (module is null)
+        {
+            return;
+        }
+
+        _ = InvokeSoundAsync(module, kind);
+    }
+
+    private static async Task InvokeSoundAsync(IJSObjectReference module, string kind)
+    {
+        try
+        {
+            await module.InvokeVoidAsync("playSound", kind);
+        }
+        catch (JSDisconnectedException)
+        {
+            // 页面已卸载，忽略。
+        }
+    }
+
+    private async Task PersistBestAsync()
+    {
+        IJSObjectReference? module = _module;
+        if (module is null)
+        {
+            return;
+        }
+
+        try
+        {
+            await module.InvokeVoidAsync("saveBest", _game.BestRound);
+        }
+        catch (JSDisconnectedException)
+        {
+            // 页面已卸载，忽略。
+        }
+    }
+
+    public async ValueTask DisposeAsync()
+    {
+        IJSObjectReference? module = _module;
+        _module = null;
+
+        if (module is not null)
+        {
+            try
+            {
+                await module.InvokeVoidAsync("dispose");
+                await module.DisposeAsync();
+            }
+            catch (JSDisconnectedException)
+            {
+                // 页面已卸载，忽略。
+            }
+        }
+
+        _selfReference?.Dispose();
+    }
+}
