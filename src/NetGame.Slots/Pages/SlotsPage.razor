@@ -1,0 +1,243 @@
+@using NetGame.Slots.Game
+@inject IJSRuntime JS
+@implements IAsyncDisposable
+
+<PageTitle>霓虹老虎机 · C# 11 + WebAssembly</PageTitle>
+
+<main class="game">
+    <GameHeader Title="霓虹老虎机" Stats="Stats" />
+
+    <section class="board">
+        <canvas class="board-canvas" @ref="_canvasRef"></canvas>
+
+        @if (_game.Credits < SlotsGame.Bet && !_game.IsSpinning)
+        {
+            <GameOverlay Title="积分不足" IsOver="true" ButtonText="重新开始" OnAction="StartGame">
+                本局共拉了 <strong>@_game.TotalSpins</strong> 次 · 最佳积分 <strong>@FormatBest</strong>
+                @if (_game.IsNewBest)
+                {
+                    <span class="record">刷新纪录！</span>
+                }
+            </GameOverlay>
+        }
+    </section>
+
+    <section class="machine-info">
+        <div class="payoff">
+            三连赔付：
+            @for (int i = 0; i < SlotsGame.PayoutMultiplier.Length; i++)
+            {
+                <span class="pay-chip">@(SymbolLabels[i]) ×@SlotsGame.PayoutMultiplier[i]</span>
+            }
+        </div>
+        @if (_game.LastPayout > 0)
+        {
+            <div class="last-win @(_game.LastPayout > SlotsGame.Bet ? "is-jackpot" : "")">
+                上局 +@_game.LastPayout
+            </div>
+        }
+    </section>
+
+    <footer class="game-footer">
+        <p class="hint">点击棋盘或按空格拉杆 · 三连按赔率赔付，两连退还本金 · 积分耗尽可重开 · Esc 重新开始</p>
+        <div class="pad">
+            <button type="button" class="pad-key pad-spin" disabled="@(_game.IsSpinning || _game.Credits < SlotsGame.Bet)" @onclick="Spin">拉杆 (SPIN)</button>
+            <button type="button" class="pad-key pad-restart" @onclick="StartGame">重新开始</button>
+        </div>
+    </footer>
+</main>
+
+@code {
+    private static readonly string[] SymbolLabels = { "🍒", "🍋", "🔔", "⭐", "💎", "7️⃣" };
+
+    private IReadOnlyList<StatItem> Stats => new StatItem[]
+    {
+        new StatItem("积分", _game.Credits),
+        new StatItem("下注", SlotsGame.Bet),
+        new StatItem("最佳", FormatBest)
+    };
+
+    private string FormatBest => _game.BestCredits == 0 ? "—" : $"{_game.BestCredits}";
+
+    private readonly SlotsGame _game = new();
+
+    private ElementReference _canvasRef;
+    private IJSObjectReference? _module;
+    private DotNetObjectReference<SlotsPage>? _selfReference;
+
+    private bool _initialized;
+    private int _lastPersistedBest;
+
+    private int _hudCredits = -1;
+    private bool _hudSpinning;
+    private int _hudPayout = -1;
+
+    protected override async Task OnAfterRenderAsync(bool firstRender)
+    {
+        if (!firstRender || _initialized)
+        {
+            return;
+        }
+
+        _initialized = true;
+        _selfReference = DotNetObjectReference.Create(this);
+
+        try
+        {
+            _module = await JS.InvokeAsync<IJSObjectReference>("import", "./js/slots.js");
+            int saved = await _module.InvokeAsync<int>("loadBest");
+            _game.SetBest(saved);
+            _lastPersistedBest = saved;
+            await _module.InvokeVoidAsync("init", _canvasRef, _selfReference);
+        }
+        catch (JSException)
+        {
+            // 渲染脚本加载失败时保持界面可用。
+        }
+    }
+
+    [JSInvokable]
+    public object OnFrame(double timestamp)
+    {
+        _game.Update(timestamp);
+        SyncHud();
+        PersistBestIfIncreased();
+
+        return new
+        {
+            spinning = _game.IsSpinning,
+            reels = _game.Reels,
+            credits = _game.Credits,
+            best = _game.BestCredits,
+            lastPayout = _game.LastPayout,
+            lastWin = _game.LastWin,
+            totalSpins = _game.TotalSpins,
+            canSpin = _game.Credits >= SlotsGame.Bet && !_game.IsSpinning
+        };
+    }
+
+    [JSInvokable]
+    public void OnCommand(string command)
+    {
+        switch (command)
+        {
+            case "spin":
+                Spin();
+                break;
+            case "start":
+            case "restart":
+                StartGame();
+                break;
+        }
+
+        StateHasChanged();
+    }
+
+    private void Spin()
+    {
+        if (_game.Credits < SlotsGame.Bet || _game.IsSpinning)
+        {
+            return;
+        }
+
+        if (_game.Spin())
+        {
+            PlaySound("spin");
+        }
+
+        SyncHud();
+    }
+
+    private void StartGame()
+    {
+        _game.Start();
+        PlaySound("start");
+        SyncHud();
+    }
+
+    private void PersistBestIfIncreased()
+    {
+        if (_game.BestCredits <= _lastPersistedBest)
+        {
+            return;
+        }
+
+        _lastPersistedBest = _game.BestCredits;
+        _ = PersistBestAsync();
+    }
+
+    private void SyncHud()
+    {
+        if (_hudCredits == _game.Credits && _hudSpinning == _game.IsSpinning && _hudPayout == _game.LastPayout)
+        {
+            return;
+        }
+
+        _hudCredits = _game.Credits;
+        _hudSpinning = _game.IsSpinning;
+        _hudPayout = _game.LastPayout;
+        StateHasChanged();
+    }
+
+    private void PlaySound(string kind)
+    {
+        IJSObjectReference? module = _module;
+        if (module is null)
+        {
+            return;
+        }
+
+        _ = InvokeSoundAsync(module, kind);
+    }
+
+    private static async Task InvokeSoundAsync(IJSObjectReference module, string kind)
+    {
+        try
+        {
+            await module.InvokeVoidAsync("playSound", kind);
+        }
+        catch (JSDisconnectedException)
+        {
+            // 页面已卸载，忽略。
+        }
+    }
+
+    private async Task PersistBestAsync()
+    {
+        IJSObjectReference? module = _module;
+        if (module is null)
+        {
+            return;
+        }
+
+        try
+        {
+            await module.InvokeVoidAsync("saveBest", _game.BestCredits);
+        }
+        catch (JSDisconnectedException)
+        {
+            // 页面已卸载，忽略。
+        }
+    }
+
+    public async ValueTask DisposeAsync()
+    {
+        IJSObjectReference? module = _module;
+        _module = null;
+
+        if (module is not null)
+        {
+            try
+            {
+                await module.InvokeVoidAsync("dispose");
+                await module.DisposeAsync();
+            }
+            catch (JSDisconnectedException)
+            {
+                // 页面已卸载，忽略。
+            }
+        }
+
+        _selfReference?.Dispose();
+    }
+}
