@@ -1,19 +1,35 @@
 <!DOCTYPE html>
 <html lang="zh-CN">
+
 <head>
     <meta charset="utf-8" />
     <meta name="viewport" content="width=device-width, initial-scale=1.0, viewport-fit=cover" />
-    <title>霓虹老虎机</title>
+    <meta name="theme-color" content="#05070f" />
+    <meta name="description" content="独立运行的霓虹老虎机应用" />
+    <title>霓虹老虎机 · C# 11 + WebAssembly</title>
     <base href="/" />
+    <link rel="preload" id="webassembly" />
     <link rel="stylesheet" href="_content/NetGame.Shared/css/app.css" />
+    <link rel="icon" type="image/png" href="_content/NetGame.Shared/favicon.png" />
+    <link href="NetGame.Slots.styles.css" rel="stylesheet" />
+    <script type="importmap"></script>
 </head>
-<body class="is-game">
+
+<body>
     <div id="app">
-        <div class="boot">
-            <div class="boot__ring"></div>
-            <div class="boot__text">霓虹老虎机加载中…</div>
-        </div>
+        <svg class="loading-progress">
+            <circle r="40%" cx="50%" cy="50%" />
+            <circle r="40%" cx="50%" cy="50%" />
+        </svg>
+        <div class="loading-progress-text"></div>
     </div>
-    <script src="_framework/blazor.web.js"></script>
+
+    <div id="blazor-error-ui">
+        页面遇到未处理的错误。
+        <a href="." class="reload">重新加载</a>
+        <span class="dismiss">🗙</span>
+    </div>
+    <script src="_framework/blazor.webassembly#[.{fingerprint}].js"></script>
 </body>
+
 </html>
