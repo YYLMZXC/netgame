@@ -1,0 +1,9 @@
+{
+  "RemoteUrls": [
+    "https://cnb.cool/YYLMZXC/netgame"
+  ],
+  "CheckAddAll": true,
+  "CheckPushTags": false,
+  "CheckForceCommit": false,
+  "CheckForcePush": false
+}
