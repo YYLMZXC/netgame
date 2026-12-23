@@ -1,0 +1,298 @@
+@using NetGame.Wordle.Game
+@inject IJSRuntime JS
+@implements IAsyncDisposable
+
+<PageTitle>霓虹猜词 · C# 11 + WebAssembly</PageTitle>
+
+<main class="game">
+    <GameHeader Title="霓虹猜词" Stats="Stats" />
+
+    <section class="board">
+        <canvas class="board-canvas" @ref="_canvasRef"></canvas>
+
+        @if (_game.Status == WordleStatus.Ready)
+        {
+            <GameOverlay Title="霓虹猜词" ButtonText="开始猜词" OnAction="StartGame">
+            六次机会猜一个五字母英文单词 · 绿色是位置正确、黄色是字母存在但位置不对、灰色是单词里没有 · 用屏幕或实体键盘输入
+            </GameOverlay>
+        }
+        else if (_game.Status == WordleStatus.Won)
+        {
+            <GameOverlay Title="猜中了" IsOver="true" ButtonText="再来一局" OnAction="StartGame">
+                答案 <strong>@_game.Answer</strong> · 用了 <strong>@_game.Guesses.Count</strong> 次 · 最佳 <strong>@FormatBest</strong>
+                @if (_game.IsNewBest)
+                {
+                    <span class="record">刷新纪录！</span>
+                }
+            </GameOverlay>
+        }
+        else if (_game.Status == WordleStatus.Lost)
+        {
+            <GameOverlay Title="机会用完了" IsOver="true" ButtonText="再来一局" OnAction="StartGame">
+                答案是 <strong>@_game.Answer</strong> · 最佳 <strong>@FormatBest</strong>
+            </GameOverlay>
+        }
+    </section>
+
+    <footer class="game-footer">
+        <p class="hint">输入五个字母后按 Enter 提交 · Backspace 删除 · Esc 重开 · 屏幕键盘可点</p>
+        <div class="pad">
+            <button type="button" class="pad-key" disabled="@(_game.Input.Length == 0)" @onclick="ClearInput">清空</button>
+            <button type="button" class="pad-key pad-restart" @onclick="StartGame">重新开始</button>
+        </div>
+    </footer>
+</main>
+
+@code {
+    private IReadOnlyList<StatItem> Stats => new StatItem[]
+    {
+        new StatItem("剩余", _game.AttemptsLeft),
+        new StatItem("最佳", FormatBest),
+        new StatItem("已猜", _game.Guesses.Count)
+    };
+
+    private string FormatBest => _game.Best == 0 ? "—" : $"{_game.Best} 次";
+
+    private readonly WordleGame _game = new();
+
+    private ElementReference _canvasRef;
+    private IJSObjectReference? _module;
+    private DotNetObjectReference<WordlePage>? _selfReference;
+
+    private bool _initialized;
+
+    private int _hudLeft = -1;
+    private int _hudBest = -1;
+    private int _hudCount = -1;
+    private WordleStatus _hudStatus = (WordleStatus)(-1);
+    private string _hudInput = string.Empty;
+
+    protected override async Task OnAfterRenderAsync(bool firstRender)
+    {
+        if (!firstRender || _initialized)
+        {
+            return;
+        }
+
+        _initialized = true;
+        _selfReference = DotNetObjectReference.Create(this);
+
+        try
+        {
+            _module = await JS.InvokeAsync<IJSObjectReference>("import", "./js/wordle.js");
+            int saved = await _module.InvokeAsync<int>("loadBest");
+            _game.SetBest(saved);
+            await _module.InvokeVoidAsync("init", _canvasRef, _selfReference);
+        }
+        catch (JSException)
+        {
+            // 渲染脚本加载失败时保持界面可用。
+        }
+
+        SyncHud();
+    }
+
+    [JSInvokable]
+    public object OnFrame(double timestamp)
+    {
+        SyncHud();
+
+        var rows = new List<object>(WordleGame.MaxGuesses);
+        for (int row = 0; row < WordleGame.MaxGuesses; row++)
+        {
+            if (row < _game.Guesses.Count)
+            {
+                GuessRecord guess = _game.Guesses[row];
+                var marks = new int[WordleGame.WordLength];
+                for (int i = 0; i < marks.Length; i++)
+                {
+                    marks[i] = (int)guess.Marks[i];
+                }
+
+                rows.Add(new { letters = guess.Word, marks });
+            }
+            else if (row == _game.Guesses.Count && _game.Status == WordleStatus.Playing)
+            {
+                rows.Add(new { letters = _game.Input, marks = new int[WordleGame.WordLength] });
+            }
+            else
+            {
+                rows.Add(new { letters = string.Empty, marks = new int[WordleGame.WordLength] });
+            }
+        }
+
+        var keys = new Dictionary<string, int>();
+        foreach (char letter in "ABCDEFGHIJKLMNOPQRSTUVWXYZ")
+        {
+            keys[letter.ToString()] = _game.HasTried(letter) ? (int)_game.MarkOf(letter) : -1;
+        }
+
+        return new
+        {
+            status = _game.Status.ToString().ToLowerInvariant(),
+            rows,
+            keys,
+            input = _game.Input,
+            answer = _game.Answer,
+            left = _game.AttemptsLeft,
+            time = timestamp
+        };
+    }
+
+    [JSInvokable]
+    public void OnCommand(string command)
+    {
+        if (command.StartsWith("key:", StringComparison.Ordinal) && command.Length == 5)
+        {
+            if (_game.TypeLetter(command[4]))
+            {
+                PlaySound("type");
+            }
+
+            StateHasChanged();
+            return;
+        }
+
+        switch (command)
+        {
+            case "enter":
+                Submit();
+                StateHasChanged();
+                break;
+            case "back":
+                if (_game.Backspace())
+                {
+                    PlaySound("back");
+                }
+
+                StateHasChanged();
+                break;
+            case "start":
+            case "restart":
+                StartGame();
+                StateHasChanged();
+                break;
+        }
+    }
+
+    private void StartGame()
+    {
+        _game.Start();
+        PlaySound("start");
+        SyncHud();
+    }
+
+    private void Submit()
+    {
+        GuessRecord? record = _game.Submit();
+        if (record is null)
+        {
+            PlaySound("reject");
+            return;
+        }
+
+        if (_game.Status == WordleStatus.Won)
+        {
+            PlaySound("win");
+            _ = PersistBestAsync();
+        }
+        else if (_game.Status == WordleStatus.Lost)
+        {
+            PlaySound("lose");
+        }
+        else
+        {
+            PlaySound("submit");
+        }
+
+        SyncHud();
+    }
+
+    private void ClearInput()
+    {
+        _game.ClearInput();
+        PlaySound("back");
+        SyncHud();
+    }
+
+    private void SyncHud()
+    {
+        if (_hudLeft == _game.AttemptsLeft
+            && _hudBest == _game.Best
+            && _hudCount == _game.Guesses.Count
+            && _hudStatus == _game.Status
+            && _hudInput == _game.Input)
+        {
+            return;
+        }
+
+        _hudLeft = _game.AttemptsLeft;
+        _hudBest = _game.Best;
+        _hudCount = _game.Guesses.Count;
+        _hudStatus = _game.Status;
+        _hudInput = _game.Input;
+        StateHasChanged();
+    }
+
+    private void PlaySound(string kind)
+    {
+        IJSObjectReference? module = _module;
+        if (module is null)
+        {
+            return;
+        }
+
+        _ = InvokeSoundAsync(module, kind);
+    }
+
+    private static async Task InvokeSoundAsync(IJSObjectReference module, string kind)
+    {
+        try
+        {
+            await module.InvokeVoidAsync("playSound", kind);
+        }
+        catch (JSDisconnectedException)
+        {
+            // 页面已卸载，忽略。
+        }
+    }
+
+    private async Task PersistBestAsync()
+    {
+        IJSObjectReference? module = _module;
+        if (module is null)
+        {
+            return;
+        }
+
+        try
+        {
+            await module.InvokeVoidAsync("saveBest", _game.Best);
+        }
+        catch (JSDisconnectedException)
+        {
+            // 页面已卸载，忽略。
+        }
+    }
+
+    public async ValueTask DisposeAsync()
+    {
+        IJSObjectReference? module = _module;
+        _module = null;
+
+        if (module is not null)
+        {
+            try
+            {
+                await module.InvokeVoidAsync("dispose");
+                await module.DisposeAsync();
+            }
+            catch (JSDisconnectedException)
+            {
+                // 页面已卸载，忽略。
+            }
+        }
+
+        _selfReference?.Dispose();
+    }
+}
