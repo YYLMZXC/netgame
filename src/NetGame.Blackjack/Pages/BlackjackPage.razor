@@ -1,0 +1,294 @@
+@using NetGame.Blackjack.Game
+@inject IJSRuntime JS
+@implements IAsyncDisposable
+
+<PageTitle>霓虹二十一点 · C# 11 + WebAssembly</PageTitle>
+
+<main class="game">
+    <GameHeader Title="霓虹二十一点" Stats="Stats" />
+
+    <section class="board">
+        <canvas class="board-canvas" @ref="_canvasRef"></canvas>
+
+        @if (_game.Status == BlackjackStatus.Ready)
+        {
+            <GameOverlay Title="霓虹二十一点" ButtonText="开始发牌" OnAction="StartGame">
+            要牌逼近 21 点但不能超过 · 停牌后庄家补到 17 点再比大小 · A 可当 1 或 11 · 赢一局连胜加一，平局保留连胜
+            </GameOverlay>
+        }
+        else if (_game.Status != BlackjackStatus.Playing)
+        {
+            <GameOverlay Title="@ResultTitle" IsOver="true" ButtonText="再来一局" OnAction="StartGame">
+                你 <strong>@_game.PlayerTotal</strong> 点 · 庄家 <strong>@_game.DealerFullTotal</strong> 点 · 最佳连胜 <strong>@_game.BestStreak</strong>
+                @if (_game.IsNewBest)
+                {
+                    <span class="record">连胜新纪录！</span>
+                }
+            </GameOverlay>
+        }
+    </section>
+
+    <footer class="game-footer">
+        <p class="hint">H 要牌 · S 停牌 · Esc 重开 · 超过 21 点即爆牌</p>
+        <div class="pad pad-three">
+            <button type="button" class="pad-key pad-hit" disabled="@(_game.Status != BlackjackStatus.Playing)" @onclick="Hit">要牌</button>
+            <button type="button" class="pad-key pad-stand" disabled="@(_game.Status != BlackjackStatus.Playing)" @onclick="Stand">停牌</button>
+            <button type="button" class="pad-key pad-restart" @onclick="StartGame">重新开始</button>
+        </div>
+    </footer>
+</main>
+
+@code {
+    private IReadOnlyList<StatItem> Stats => new StatItem[]
+    {
+        new StatItem("连胜", _game.Streak),
+        new StatItem("最佳", _game.BestStreak),
+        new StatItem("战绩", $"{_game.Wins}-{_game.Losses}-{_game.Pushes}")
+    };
+
+    private string ResultTitle => _game.Status switch
+    {
+        BlackjackStatus.Won => "这局赢了",
+        BlackjackStatus.Lost => "这局输了",
+        BlackjackStatus.Push => "平局",
+        _ => "本局结束"
+    };
+
+    private readonly BlackjackGame _game = new();
+
+    private ElementReference _canvasRef;
+    private IJSObjectReference? _module;
+    private DotNetObjectReference<BlackjackPage>? _selfReference;
+
+    private bool _initialized;
+
+    private int _hudStreak = -1;
+    private int _hudBest = -1;
+    private int _hudWins = -1;
+    private int _hudLosses = -1;
+    private int _hudPushes = -1;
+    private BlackjackStatus _hudStatus = (BlackjackStatus)(-1);
+
+    protected override async Task OnAfterRenderAsync(bool firstRender)
+    {
+        if (!firstRender || _initialized)
+        {
+            return;
+        }
+
+        _initialized = true;
+        _selfReference = DotNetObjectReference.Create(this);
+
+        try
+        {
+            _module = await JS.InvokeAsync<IJSObjectReference>("import", "./js/blackjack.js");
+            int saved = await _module.InvokeAsync<int>("loadBest");
+            _game.SetBestStreak(saved);
+            await _module.InvokeVoidAsync("init", _canvasRef, _selfReference);
+        }
+        catch (JSException)
+        {
+            // 渲染脚本加载失败时保持界面可用。
+        }
+
+        SyncHud();
+    }
+
+    [JSInvokable]
+    public object OnFrame(double timestamp)
+    {
+        SyncHud();
+        return new
+        {
+            status = _game.Status.ToString().ToLowerInvariant(),
+            revealed = _game.DealerRevealed,
+            playerCards = BuildCards(_game.PlayerCards),
+            dealerCards = BuildCards(_game.DealerCards),
+            playerTotal = _game.PlayerTotal,
+            dealerTotal = _game.DealerTotal,
+            dealerFullTotal = _game.DealerFullTotal,
+            streak = _game.Streak,
+            best = _game.BestStreak,
+            wins = _game.Wins,
+            losses = _game.Losses,
+            pushes = _game.Pushes,
+            time = timestamp
+        };
+    }
+
+    private static List<object> BuildCards(IReadOnlyList<Card> cards)
+    {
+        var list = new List<object>(cards.Count);
+        foreach (Card card in cards)
+        {
+            list.Add(new
+            {
+                label = card.Label,
+                suit = card.SuitName,
+                red = card.Suit is 1 or 2,
+                value = card.Value
+            });
+        }
+
+        return list;
+    }
+
+    [JSInvokable]
+    public void OnCommand(string command)
+    {
+        switch (command)
+        {
+            case "hit":
+                Hit();
+                StateHasChanged();
+                break;
+            case "stand":
+                Stand();
+                StateHasChanged();
+                break;
+            case "start":
+            case "restart":
+                StartGame();
+                StateHasChanged();
+                break;
+        }
+    }
+
+    private void StartGame()
+    {
+        _game.Start();
+        PlaySound("start");
+        if (_game.Status != BlackjackStatus.Playing)
+        {
+            _ = PersistBestAsync();
+        }
+
+        SyncHud();
+    }
+
+    private void Hit()
+    {
+        if (_game.Status != BlackjackStatus.Playing)
+        {
+            return;
+        }
+
+        Card? card = _game.Hit();
+        if (card is null)
+        {
+            return;
+        }
+
+        if (_game.Status == BlackjackStatus.Lost)
+        {
+            PlaySound("lose");
+        }
+        else
+        {
+            PlaySound("card");
+        }
+
+        if (_game.Status != BlackjackStatus.Playing)
+        {
+            _ = PersistBestAsync();
+        }
+
+        SyncHud();
+    }
+
+    private void Stand()
+    {
+        if (_game.Status != BlackjackStatus.Playing)
+        {
+            return;
+        }
+
+        _game.Stand();
+        PlaySound(_game.Status == BlackjackStatus.Won ? "win" : _game.Status == BlackjackStatus.Lost ? "lose" : "push");
+        _ = PersistBestAsync();
+        SyncHud();
+    }
+
+    private void SyncHud()
+    {
+        if (_hudStreak == _game.Streak
+            && _hudBest == _game.BestStreak
+            && _hudWins == _game.Wins
+            && _hudLosses == _game.Losses
+            && _hudPushes == _game.Pushes
+            && _hudStatus == _game.Status)
+        {
+            return;
+        }
+
+        _hudStreak = _game.Streak;
+        _hudBest = _game.BestStreak;
+        _hudWins = _game.Wins;
+        _hudLosses = _game.Losses;
+        _hudPushes = _game.Pushes;
+        _hudStatus = _game.Status;
+        StateHasChanged();
+    }
+
+    private void PlaySound(string kind)
+    {
+        IJSObjectReference? module = _module;
+        if (module is null)
+        {
+            return;
+        }
+
+        _ = InvokeSoundAsync(module, kind);
+    }
+
+    private static async Task InvokeSoundAsync(IJSObjectReference module, string kind)
+    {
+        try
+        {
+            await module.InvokeVoidAsync("playSound", kind);
+        }
+        catch (JSDisconnectedException)
+        {
+            // 页面已卸载，忽略。
+        }
+    }
+
+    private async Task PersistBestAsync()
+    {
+        IJSObjectReference? module = _module;
+        if (module is null)
+        {
+            return;
+        }
+
+        try
+        {
+            await module.InvokeVoidAsync("saveBest", _game.BestStreak);
+        }
+        catch (JSDisconnectedException)
+        {
+            // 页面已卸载，忽略。
+        }
+    }
+
+    public async ValueTask DisposeAsync()
+    {
+        IJSObjectReference? module = _module;
+        _module = null;
+
+        if (module is not null)
+        {
+            try
+            {
+                await module.InvokeVoidAsync("dispose");
+                await module.DisposeAsync();
+            }
+            catch (JSDisconnectedException)
+            {
+                // 页面已卸载，忽略。
+            }
+        }
+
+        _selfReference?.Dispose();
+    }
+}
