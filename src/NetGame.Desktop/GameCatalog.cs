@@ -48,5 +48,6 @@ public static class GameCatalog
         new("霓虹平台跳跃", "Platformer", 5236, "platformer"),
         new("霓虹水管", "Pipes", 5237, "pipes"),
         new("霓虹密码破译", "Mastermind", 5238, "mastermind"),
+        new("霓虹弹珠台", "Pachinko", 5239, "pachinko"),
     };
 }

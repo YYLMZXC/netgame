@@ -1,0 +1,302 @@
+@using NetGame.Pachinko.Game
+@inject IJSRuntime JS
+@implements IAsyncDisposable
+
+<PageTitle>霓虹弹珠台 · C# 11 + WebAssembly</PageTitle>
+
+<main class="game">
+    <GameHeader Title="霓虹弹珠台" Stats="Stats" />
+
+    <section class="board">
+        <canvas class="board-canvas" @ref="_canvasRef"></canvas>
+
+        @if (_game.Status == PachinkoStatus.Ready)
+        {
+            <GameOverlay Title="霓虹弹珠台" ButtonText="开始投珠" OnAction="StartGame">
+            十颗弹珠，控制顶部发射器左右瞄准，空格发射 · 弹珠撞钉子 +1 分并随机偏转，落进底部槽位按 100 / 25 / 5 / 25 / 100 计分 · 最高分保存在浏览器
+            </GameOverlay>
+        }
+        else if (_game.Status == PachinkoStatus.Over)
+        {
+            <GameOverlay Title="弹珠用完了" IsOver="true" ButtonText="再来一局" OnAction="StartGame">
+                总分 <strong>@_game.Score</strong> · 撞钉 <strong>@_game.PegHits</strong> 次 · 最佳 <strong>@_game.BestScore</strong>
+                @if (_isNewBest)
+                {
+                    <span class="record">刷新纪录！</span>
+                }
+            </GameOverlay>
+        }
+    </section>
+
+    <footer class="game-footer">
+        <p class="hint">← → / A D 移动发射器 · 空格发射 · 点画面任意位置朝该处发射 · R 重开</p>
+        <div class="pad">
+            <button type="button" class="pad-key pad-launch" disabled="@(_game.Status != PachinkoStatus.Aiming)" @onclick="Launch">发射</button>
+            <button type="button" class="pad-key pad-restart" @onclick="StartGame">重新开始</button>
+        </div>
+    </footer>
+</main>
+
+@code {
+    private IReadOnlyList<StatItem> Stats => new StatItem[]
+    {
+        new StatItem("球", _game.BallsLeft),
+        new StatItem("分数", _game.Score),
+        new StatItem("最佳", _game.BestScore)
+    };
+
+    private readonly PachinkoGame _game = new();
+
+    private ElementReference _canvasRef;
+    private IJSObjectReference? _module;
+    private DotNetObjectReference<PachinkoPage>? _selfReference;
+
+    private double _lastTimestamp;
+    private bool _isNewBest;
+    private bool _initialized;
+
+    private int _hudBalls = -1;
+    private int _hudScore = -1;
+    private int _hudBest = -1;
+    private int _hudHits = -1;
+    private int _hudSlot = -2;
+    private PachinkoStatus _hudStatus = (PachinkoStatus)(-1);
+
+    protected override async Task OnAfterRenderAsync(bool firstRender)
+    {
+        if (!firstRender || _initialized)
+        {
+            return;
+        }
+
+        _initialized = true;
+        _selfReference = DotNetObjectReference.Create(this);
+
+        try
+        {
+            _module = await JS.InvokeAsync<IJSObjectReference>("import", "./js/pachinko.js");
+            int best = await _module.InvokeAsync<int>("loadBest");
+            _game.SetBestScore(best);
+            await _module.InvokeVoidAsync("init", _canvasRef, _selfReference);
+        }
+        catch (JSException)
+        {
+            // 渲染脚本加载失败时保持界面可用。
+        }
+
+        SyncHud();
+    }
+
+    [JSInvokable]
+    public object OnFrame(double timestamp)
+    {
+        if (_lastTimestamp > 0 && timestamp > _lastTimestamp)
+        {
+            _game.Update((timestamp - _lastTimestamp) / 1000.0);
+        }
+
+        _lastTimestamp = timestamp;
+        SyncHud();
+        return BuildFrame(timestamp);
+    }
+
+    [JSInvokable]
+    public void OnCommand(string command)
+    {
+        if (command.StartsWith("aim:", StringComparison.Ordinal))
+        {
+            if (double.TryParse(command.AsSpan(4), out double x) && _game.Status == PachinkoStatus.Aiming)
+            {
+                _game.AimAt(x);
+                Launch();
+            }
+
+            StateHasChanged();
+            return;
+        }
+
+        switch (command)
+        {
+            case "left":
+                _game.MoveLauncher(-1);
+                break;
+            case "right":
+                _game.MoveLauncher(1);
+                break;
+            case "launch":
+                Launch();
+                break;
+            case "start":
+            case "restart":
+                StartGame();
+                break;
+        }
+    }
+
+    private void StartGame()
+    {
+        _game.Start();
+        _isNewBest = false;
+        PlaySound("start");
+        SyncHud();
+    }
+
+    private void Launch()
+    {
+        if (!_game.Launch())
+        {
+            return;
+        }
+
+        PlaySound("launch");
+        SyncHud();
+    }
+
+    private object BuildFrame(double timestamp)
+    {
+        var pegs = new List<object>(_game.Pegs.Count);
+        foreach (Peg peg in _game.Pegs)
+        {
+            pegs.Add(new
+            {
+                x = peg.X,
+                y = peg.Y,
+                r = peg.R,
+                big = peg.Big
+            });
+        }
+
+        var slots = new List<object>(_game.Slots.Count);
+        foreach (Slot slot in _game.Slots)
+        {
+            slots.Add(new
+            {
+                x = slot.X,
+                w = slot.W,
+                score = slot.Score
+            });
+        }
+
+        return new
+        {
+            width = PachinkoGame.Width,
+            height = PachinkoGame.Height,
+            status = _game.Status.ToString().ToLowerInvariant(),
+            ballsLeft = _game.BallsLeft,
+            score = _game.Score,
+            best = _game.BestScore,
+            pegHits = _game.PegHits,
+            launcherX = Math.Round(_game.LauncherX, 1),
+            ballActive = _game.BallActive,
+            ballX = Math.Round(_game.BallX, 1),
+            ballY = Math.Round(_game.BallY, 1),
+            lastSlot = _game.LastSlot,
+            lastSlotScore = _game.LastSlotScore,
+            flash = Math.Round(_game.FlashAmount, 2),
+            pegs,
+            slots,
+            time = timestamp
+        };
+    }
+
+    private void SyncHud()
+    {
+        if (_hudBalls == _game.BallsLeft
+            && _hudScore == _game.Score
+            && _hudBest == _game.BestScore
+            && _hudHits == _game.PegHits
+            && _hudSlot == _game.LastSlot
+            && _hudStatus == _game.Status)
+        {
+            return;
+        }
+
+        if (_hudHits >= 0 && _game.PegHits > _hudHits)
+        {
+            PlaySound("peg");
+        }
+
+        if (_hudSlot != _game.LastSlot && _game.LastSlot >= 0)
+        {
+            PlaySound(_game.LastSlotScore >= 100 ? "jackpot" : "slot");
+        }
+
+        if (_hudStatus != _game.Status && _game.Status == PachinkoStatus.Over)
+        {
+            _isNewBest = _game.IsNewBest;
+            PlaySound("over");
+            _ = PersistBestAsync();
+        }
+
+        _hudBalls = _game.BallsLeft;
+        _hudScore = _game.Score;
+        _hudBest = _game.BestScore;
+        _hudHits = _game.PegHits;
+        _hudSlot = _game.LastSlot;
+        _hudStatus = _game.Status;
+
+        StateHasChanged();
+    }
+
+    private void PlaySound(string kind)
+    {
+        IJSObjectReference? module = _module;
+        if (module is null)
+        {
+            return;
+        }
+
+        _ = InvokeSoundAsync(module, kind);
+    }
+
+    private static async Task InvokeSoundAsync(IJSObjectReference module, string kind)
+    {
+        try
+        {
+            await module.InvokeVoidAsync("playSound", kind);
+        }
+        catch (JSDisconnectedException)
+        {
+            // 页面已卸载，忽略。
+        }
+    }
+
+    private async Task PersistBestAsync()
+    {
+        IJSObjectReference? module = _module;
+        if (module is null)
+        {
+            return;
+        }
+
+        try
+        {
+            await module.InvokeVoidAsync("saveBest", _game.BestScore);
+        }
+        catch (JSDisconnectedException)
+        {
+            // 页面已卸载，忽略。
+        }
+    }
+
+    public async ValueTask DisposeAsync()
+    {
+        IJSObjectReference? module = _module;
+        _module = null;
+
+        if (module is not null)
+        {
+            try
+            {
+                await module.InvokeVoidAsync("dispose");
+                await module.DisposeAsync();
+            }
+            catch (JSDisconnectedException)
+            {
+                // 页面已卸载，忽略。
+            }
+        }
+
+        _selfReference?.Dispose();
+    }
+}

@@ -38,6 +38,7 @@
     <Project Path="src/NetGame.Platformer/NetGame.Platformer.csproj" />
     <Project Path="src/NetGame.Pipes/NetGame.Pipes.csproj" />
     <Project Path="src/NetGame.Mastermind/NetGame.Mastermind.csproj" />
+    <Project Path="src/NetGame.Pachinko/NetGame.Pachinko.csproj" />
     <Project Path="src/NetGame.Tetris/NetGame.Tetris.csproj" />
   </Folder>
 </Solution>
