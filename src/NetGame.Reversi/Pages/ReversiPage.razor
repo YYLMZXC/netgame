@@ -1,0 +1,290 @@
+@using NetGame.Reversi.Game
+@inject IJSRuntime JS
+@implements IAsyncDisposable
+
+<PageTitle>霓虹黑白棋 · C# 11 + WebAssembly</PageTitle>
+
+<main class="game">
+    <GameHeader Title="霓虹黑白棋" Stats="Stats" />
+
+    <section class="board">
+        <canvas class="board-canvas" @ref="_canvasRef"></canvas>
+
+        @if (_game.Status == ReversiStatus.Ready)
+        {
+            <GameOverlay Title="霓虹黑白棋" ButtonText="开始游戏" OnAction="StartGame">
+            你执黑先行，把对手的棋子夹在两头就能翻色 · 没点可下会自动跳过 · 棋盘下满或无棋可下时按子数定胜负
+            </GameOverlay>
+        }
+        else if (_game.Status == ReversiStatus.Over)
+        {
+            <GameOverlay Title="@ResultTitle" IsOver="true" ButtonText="再来一局" OnAction="Restart">
+            黑 <strong>@_game.BlackCount</strong> · 白 <strong>@_game.WhiteCount</strong> · 最佳净胜 <strong>@_game.BestMargin</strong>
+                @if (_isNewRecord)
+                {
+                    <span class="record">刷新纪录！</span>
+                }
+            </GameOverlay>
+        }
+    </section>
+
+    <footer class="game-footer">
+        <p class="hint">点亮的空位可以落子 · 电脑执白 · 轮次 @TurnText · R 重新开始</p>
+        <div class="pad">
+            <button type="button" class="pad-key" @onclick="Restart">重新开始</button>
+        </div>
+    </footer>
+</main>
+
+@code {
+    private IReadOnlyList<StatItem> Stats => new StatItem[]
+    {
+        new StatItem("黑子", _game.BlackCount),
+        new StatItem("白子", _game.WhiteCount),
+        new StatItem("最佳净胜", _game.BestMargin == 0 ? "—" : _game.BestMargin.ToString())
+    };
+
+    private string TurnText => _game.Status == ReversiStatus.Over
+        ? "结束"
+        : _game.Current == Disc.Black ? "你" : "电脑";
+
+    private string ResultTitle => _game.Result switch
+    {
+        ReversiResult.PlayerWin => "你赢了",
+        ReversiResult.AiWin => "电脑赢了",
+        _ => "平局"
+    };
+
+    private readonly ReversiGame _game = new();
+
+    private ElementReference _canvasRef;
+    private IJSObjectReference? _module;
+    private DotNetObjectReference<ReversiPage>? _selfReference;
+
+    private bool _isNewRecord;
+    private bool _initialized;
+    private double _lastTimestamp;
+
+    private int _hudBlack = -1;
+    private int _hudWhite = -1;
+    private int _hudBest = -1;
+    private ReversiStatus _hudStatus = (ReversiStatus)(-1);
+
+    protected override async Task OnAfterRenderAsync(bool firstRender)
+    {
+        if (!firstRender || _initialized)
+        {
+            return;
+        }
+
+        _initialized = true;
+        _selfReference = DotNetObjectReference.Create(this);
+
+        try
+        {
+            _module = await JS.InvokeAsync<IJSObjectReference>("import", "./js/reversi.js");
+
+            int best = await _module.InvokeAsync<int>("loadBest");
+            _game.SetBestMargin(best);
+
+            await _module.InvokeVoidAsync("init", _canvasRef, _selfReference);
+        }
+        catch (JSException)
+        {
+            // 渲染脚本加载失败时保持界面可用。
+        }
+
+        SyncHud();
+    }
+
+    [JSInvokable]
+    public object OnFrame(double timestamp)
+    {
+        _lastTimestamp = timestamp;
+        SyncHud();
+        return BuildFrame(timestamp);
+    }
+
+    [JSInvokable]
+    public void OnCommand(string command)
+    {
+        if (command.StartsWith("place:", StringComparison.Ordinal))
+        {
+            if (int.TryParse(command.Substring(6), out int index))
+            {
+                Place(index);
+            }
+
+            return;
+        }
+
+        switch (command)
+        {
+            case "restart":
+                Restart();
+                break;
+            case "start":
+                StartGame();
+                break;
+            case "auto-pause":
+                break;
+        }
+    }
+
+    private void Place(int index)
+    {
+        if (_game.Status == ReversiStatus.Ready)
+        {
+            StartGame();
+            return;
+        }
+
+        if (_game.Status != ReversiStatus.Running)
+        {
+            return;
+        }
+
+        PlaceOutcome outcome = _game.TryPlace(index);
+        if (outcome == PlaceOutcome.Illegal)
+        {
+            PlaySound("illegal");
+            return;
+        }
+
+        PlaySound(outcome == PlaceOutcome.GameOver ? "over" : "place");
+        SyncHud();
+    }
+
+    private void StartGame()
+    {
+        _game.Start();
+        _isNewRecord = false;
+        PlaySound("start");
+        SyncHud();
+    }
+
+    private void Restart()
+    {
+        _game.Restart();
+        _isNewRecord = false;
+        SyncHud();
+    }
+
+    private object BuildFrame(double timestamp)
+    {
+        var cells = new int[ReversiGame.CellCount];
+        for (int i = 0; i < cells.Length; i++)
+        {
+            cells[i] = (int)_game.At(i);
+        }
+
+        var legal = new List<int>();
+        if (_game.Status == ReversiStatus.Running && _game.Current == Disc.Black)
+        {
+            foreach (int move in _game.LegalMoves(Disc.Black))
+            {
+                legal.Add(move);
+            }
+        }
+
+        return new
+        {
+            size = ReversiGame.Size,
+            status = _game.Status.ToString().ToLowerInvariant(),
+            current = ((int)_game.Current),
+            black = _game.BlackCount,
+            white = _game.WhiteCount,
+            lastPlayer = _game.PlayerLastMove,
+            lastAi = _game.AiLastMove,
+            legal,
+            time = timestamp,
+            cells
+        };
+    }
+
+    private void SyncHud()
+    {
+        if (_hudBlack == _game.BlackCount
+            && _hudWhite == _game.WhiteCount
+            && _hudBest == _game.BestMargin
+            && _hudStatus == _game.Status)
+        {
+            return;
+        }
+
+        if (_game.Status == ReversiStatus.Over && _hudStatus != ReversiStatus.Over)
+        {
+            _isNewRecord = _game.IsNewRecord;
+            _ = PersistBestAsync();
+        }
+
+        _hudBlack = _game.BlackCount;
+        _hudWhite = _game.WhiteCount;
+        _hudBest = _game.BestMargin;
+        _hudStatus = _game.Status;
+
+        StateHasChanged();
+    }
+
+    private void PlaySound(string kind)
+    {
+        IJSObjectReference? module = _module;
+        if (module is null)
+        {
+            return;
+        }
+
+        _ = InvokeSoundAsync(module, kind);
+    }
+
+    private static async Task InvokeSoundAsync(IJSObjectReference module, string kind)
+    {
+        try
+        {
+            await module.InvokeVoidAsync("playSound", kind);
+        }
+        catch (JSDisconnectedException)
+        {
+            // 页面已卸载，忽略。
+        }
+    }
+
+    private async Task PersistBestAsync()
+    {
+        IJSObjectReference? module = _module;
+        if (module is null)
+        {
+            return;
+        }
+
+        try
+        {
+            await module.InvokeVoidAsync("saveBest", _game.BestMargin);
+        }
+        catch (JSDisconnectedException)
+        {
+            // 页面已卸载，忽略。
+        }
+    }
+
+    public async ValueTask DisposeAsync()
+    {
+        IJSObjectReference? module = _module;
+        _module = null;
+
+        if (module is not null)
+        {
+            try
+            {
+                await module.InvokeVoidAsync("dispose");
+                await module.DisposeAsync();
+            }
+            catch (JSDisconnectedException)
+            {
+                // 页面已卸载，忽略。
+            }
+        }
+
+        _selfReference?.Dispose();
+    }
+}
