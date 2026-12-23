@@ -43,5 +43,6 @@ public static class GameCatalog
         new("霓虹纸牌接龙", "Klondike", 5231, "solitaire"),
         new("霓虹堆叠塔", "Stack", 5232, "stack"),
         new("霓虹汉诺塔", "Hanoi", 5233, "hanoi"),
+        new("霓虹井字棋", "Tic-Tac-Toe", 5234, "tictactoe"),
     };
 }

@@ -1,0 +1,316 @@
+@using NetGame.TicTacToe.Game
+@inject IJSRuntime JS
+@implements IAsyncDisposable
+
+<PageTitle>霓虹井字棋 · C# 11 + WebAssembly</PageTitle>
+
+<main class="game">
+    <GameHeader Title="霓虹井字棋" Stats="Stats" />
+
+    <section class="board">
+        <canvas class="board-canvas" @ref="_canvasRef"></canvas>
+
+        @if (_game.Status == TicTacToeStatus.Ready)
+        {
+            <GameOverlay Title="霓虹井字棋" ButtonText="开始对局" OnAction="StartGame">
+            你先手画 X，电脑画 O · 横、竖、斜任意方向先连成三子者胜 · 困难档电脑用极小化极大搜索，不会输，能逼平就是好结果
+            </GameOverlay>
+        }
+        else if (_game.Status == TicTacToeStatus.Over)
+        {
+            <GameOverlay Title="@ResultTitle" IsOver="true" ButtonText="再来一局" OnAction="StartGame">
+                @ResultText
+                @if (_isNewStreakRecord)
+                {
+                    <span class="record">刷新连胜纪录！</span>
+                }
+            </GameOverlay>
+        }
+    </section>
+
+    <footer class="game-footer">
+        <p class="hint">点格子落子 · 1–9 键对应九宫格 · R 重开 · 平局不断连胜</p>
+        <div class="pad">
+            <button type="button" class="pad-key @(DifficultyClass(TicTacToeDifficulty.Easy))" @onclick="() => SetDifficulty(TicTacToeDifficulty.Easy)">简单</button>
+            <button type="button" class="pad-key @(DifficultyClass(TicTacToeDifficulty.Normal))" @onclick="() => SetDifficulty(TicTacToeDifficulty.Normal)">普通</button>
+            <button type="button" class="pad-key @(DifficultyClass(TicTacToeDifficulty.Hard))" @onclick="() => SetDifficulty(TicTacToeDifficulty.Hard)">困难</button>
+            <button type="button" class="pad-key pad-restart" @onclick="StartGame">重新开始</button>
+        </div>
+    </footer>
+</main>
+
+@code {
+    private IReadOnlyList<StatItem> Stats => new StatItem[]
+    {
+        new StatItem("胜", _game.Wins),
+        new StatItem("平", _game.Draws),
+        new StatItem("负", _game.Losses),
+        new StatItem("连胜", _game.CurrentStreak)
+    };
+
+    private string ResultTitle => _game.Result switch
+    {
+        TicTacToeResult.PlayerWin => "你赢了",
+        TicTacToeResult.ComputerWin => "电脑获胜",
+        TicTacToeResult.Draw => "平局",
+        _ => "对局结束"
+    };
+
+    private RenderFragment ResultText => builder =>
+    {
+        builder.AddContent(0, _game.Result switch
+        {
+            TicTacToeResult.PlayerWin => $"用 {_game.Moves} 手连成三子 · 当前连胜 {_game.CurrentStreak} · 最佳连胜 {_game.BestStreak}",
+            TicTacToeResult.ComputerWin => $"电脑先连成三子 · 连胜中断 · 最佳连胜 {_game.BestStreak}",
+            TicTacToeResult.Draw => $"棋盘填满仍未分胜负 · 连胜保留在 {_game.CurrentStreak} · 最佳连胜 {_game.BestStreak}",
+            _ => string.Empty
+        });
+    };
+
+    private readonly TicTacToeGame _game = new();
+
+    private ElementReference _canvasRef;
+    private IJSObjectReference? _module;
+    private DotNetObjectReference<TicTacToePage>? _selfReference;
+
+    private bool _isNewStreakRecord;
+    private bool _initialized;
+
+    private int _hudWins = -1;
+    private int _hudDraws = -1;
+    private int _hudLosses = -1;
+    private int _hudStreak = -1;
+    private TicTacToeStatus _hudStatus = (TicTacToeStatus)(-1);
+    private TicTacToeDifficulty _hudDifficulty = (TicTacToeDifficulty)(-1);
+
+    protected override async Task OnAfterRenderAsync(bool firstRender)
+    {
+        if (!firstRender || _initialized)
+        {
+            return;
+        }
+
+        _initialized = true;
+        _selfReference = DotNetObjectReference.Create(this);
+
+        try
+        {
+            _module = await JS.InvokeAsync<IJSObjectReference>("import", "./js/tictactoe.js");
+
+            string saved = await _module.InvokeAsync<string>("loadRecords");
+            ApplyRecords(saved);
+
+            await _module.InvokeVoidAsync("init", _canvasRef, _selfReference);
+        }
+        catch (JSException)
+        {
+            // 渲染脚本加载失败时保持界面可用。
+        }
+
+        SyncHud();
+    }
+
+    private void ApplyRecords(string raw)
+    {
+        string[] parts = raw.Split('|');
+        if (parts.Length != 4)
+        {
+            return;
+        }
+
+        if (int.TryParse(parts[0], out int wins)
+            && int.TryParse(parts[1], out int draws)
+            && int.TryParse(parts[2], out int losses)
+            && int.TryParse(parts[3], out int best))
+        {
+            _game.SetRecords(wins, draws, losses, best);
+        }
+    }
+
+    [JSInvokable]
+    public object OnFrame(double timestamp)
+    {
+        SyncHud();
+        return BuildFrame(timestamp);
+    }
+
+    [JSInvokable]
+    public void OnCommand(string command)
+    {
+        if (command.StartsWith("cell:", StringComparison.Ordinal))
+        {
+            if (int.TryParse(command.AsSpan(5), out int index))
+            {
+                HandleOutcome(_game.TapCell(index));
+            }
+
+            StateHasChanged();
+            return;
+        }
+
+        switch (command)
+        {
+            case "start":
+            case "restart":
+                StartGame();
+                StateHasChanged();
+                break;
+        }
+    }
+
+    private void StartGame()
+    {
+        _game.Start();
+        _isNewStreakRecord = false;
+        PlaySound("start");
+        SyncHud();
+    }
+
+    private void SetDifficulty(TicTacToeDifficulty difficulty)
+    {
+        _game.SetDifficulty(difficulty);
+        _game.Start();
+        _isNewStreakRecord = false;
+        PlaySound("start");
+        SyncHud();
+    }
+
+    private string DifficultyClass(TicTacToeDifficulty difficulty) =>
+        _game.Difficulty == difficulty ? "pad-key is-active" : "pad-key";
+
+    private void HandleOutcome(TicTacToeOutcome outcome)
+    {
+        switch (outcome)
+        {
+            case TicTacToeOutcome.Placed:
+                PlaySound("place");
+                break;
+            case TicTacToeOutcome.PlayerWin:
+                PlaySound("win");
+                _isNewStreakRecord = _game.IsNewStreakRecord;
+                _ = PersistRecordsAsync();
+                break;
+            case TicTacToeOutcome.ComputerWin:
+                PlaySound("lose");
+                _ = PersistRecordsAsync();
+                break;
+            case TicTacToeOutcome.Draw:
+                PlaySound("draw");
+                _ = PersistRecordsAsync();
+                break;
+            case TicTacToeOutcome.Rejected:
+                PlaySound("reject");
+                break;
+            default:
+                return;
+        }
+
+        SyncHud();
+    }
+
+    private object BuildFrame(double timestamp)
+    {
+        var cells = new int[TicTacToeGame.CellCount];
+        for (int i = 0; i < cells.Length; i++)
+        {
+            cells[i] = _game[i];
+        }
+
+        return new
+        {
+            status = _game.Status.ToString().ToLowerInvariant(),
+            cells,
+            moves = _game.Moves,
+            difficulty = _game.Difficulty.ToString().ToLowerInvariant(),
+            result = _game.Result.ToString().ToLowerInvariant(),
+            winning = _game.WinningLine,
+            streak = _game.CurrentStreak,
+            best = _game.BestStreak,
+            time = timestamp
+        };
+    }
+
+    private void SyncHud()
+    {
+        if (_hudWins == _game.Wins
+            && _hudDraws == _game.Draws
+            && _hudLosses == _game.Losses
+            && _hudStreak == _game.CurrentStreak
+            && _hudStatus == _game.Status
+            && _hudDifficulty == _game.Difficulty)
+        {
+            return;
+        }
+
+        _hudWins = _game.Wins;
+        _hudDraws = _game.Draws;
+        _hudLosses = _game.Losses;
+        _hudStreak = _game.CurrentStreak;
+        _hudStatus = _game.Status;
+        _hudDifficulty = _game.Difficulty;
+
+        StateHasChanged();
+    }
+
+    private void PlaySound(string kind)
+    {
+        IJSObjectReference? module = _module;
+        if (module is null)
+        {
+            return;
+        }
+
+        _ = InvokeSoundAsync(module, kind);
+    }
+
+    private static async Task InvokeSoundAsync(IJSObjectReference module, string kind)
+    {
+        try
+        {
+            await module.InvokeVoidAsync("playSound", kind);
+        }
+        catch (JSDisconnectedException)
+        {
+            // 页面已卸载，忽略。
+        }
+    }
+
+    private async Task PersistRecordsAsync()
+    {
+        IJSObjectReference? module = _module;
+        if (module is null)
+        {
+            return;
+        }
+
+        try
+        {
+            await module.InvokeVoidAsync("saveRecords", _game.Wins, _game.Draws, _game.Losses, _game.BestStreak);
+        }
+        catch (JSDisconnectedException)
+        {
+            // 页面已卸载，忽略。
+        }
+    }
+
+    public async ValueTask DisposeAsync()
+    {
+        IJSObjectReference? module = _module;
+        _module = null;
+
+        if (module is not null)
+        {
+            try
+            {
+                await module.InvokeVoidAsync("dispose");
+                await module.DisposeAsync();
+            }
+            catch (JSDisconnectedException)
+            {
+                // 页面已卸载，忽略。
+            }
+        }
+
+        _selfReference?.Dispose();
+    }
+}
