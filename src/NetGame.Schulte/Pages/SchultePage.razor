@@ -1,0 +1,233 @@
+@using NetGame.Schulte.Game
+@inject IJSRuntime JS
+@implements IAsyncDisposable
+
+<PageTitle>霓虹舒尔特方格 · C# 11 + WebAssembly</PageTitle>
+
+<main class="game">
+    <GameHeader Title="霓虹舒尔特方格" Stats="Stats" />
+
+    <section class="board">
+        <canvas class="board-canvas" @ref="_canvasRef"></canvas>
+
+        @if (_game.Status == SchulteStatus.Ready)
+        {
+            <GameOverlay Title="霓虹舒尔特方格" ButtonText="开始" OnAction="StartGame">
+            5×5 格子里随机填着 1 到 25 · 按从小到大的顺序依次点击 · 用时越短越好，点错会计失误
+            </GameOverlay>
+        }
+        else if (_game.Status == SchulteStatus.Won)
+        {
+            <GameOverlay Title="完成" IsOver="true" ButtonText="再来一局" OnAction="StartGame">
+                用时 <strong>@FormatTime(_game.Elapsed)</strong> · 失误 <strong>@_game.Mistakes</strong> 次 · 最佳 <strong>@FormatBest</strong>
+                @if (_game.IsNewBest)
+                {
+                    <span class="record">刷新纪录！</span>
+                }
+            </GameOverlay>
+        }
+    </section>
+
+    <footer class="game-footer">
+        <p class="hint">点击格子按 1→25 顺序消除 · 点错会闪红并计入失误 · 空格或点击棋盘开始 · Esc 重开</p>
+        <div class="pad">
+            <button type="button" class="pad-key pad-restart" @onclick="StartGame">重新开始</button>
+        </div>
+    </footer>
+</main>
+
+@code {
+    private static string FormatTime(TimeSpan ts) => $"{ts.TotalSeconds:F2}s";
+
+    private IReadOnlyList<StatItem> Stats => new StatItem[]
+    {
+        new StatItem("用时", _game.Status == SchulteStatus.Ready ? "—" : FormatTime(_game.Elapsed)),
+        new StatItem("最佳", FormatBest),
+        new StatItem("下一个", _game.Status == SchulteStatus.Won ? "✓" : _game.Next.ToString())
+    };
+
+    private string FormatBest => _game.BestSeconds == 0 ? "—" : FormatTime(_game.BestTime);
+
+    private readonly SchulteGame _game = new();
+
+    private ElementReference _canvasRef;
+    private IJSObjectReference? _module;
+    private DotNetObjectReference<SchultePage>? _selfReference;
+
+    private bool _initialized;
+
+    private int _hudNext = -1;
+    private int _hudMistakes = -1;
+    private SchulteStatus _hudStatus = (SchulteStatus)(-1);
+
+    protected override async Task OnAfterRenderAsync(bool firstRender)
+    {
+        if (!firstRender || _initialized)
+        {
+            return;
+        }
+
+        _initialized = true;
+        _selfReference = DotNetObjectReference.Create(this);
+
+        try
+        {
+            _module = await JS.InvokeAsync<IJSObjectReference>("import", "./js/schulte.js");
+            double saved = await _module.InvokeAsync<double>("loadBest");
+            _game.SetBest(saved);
+            await _module.InvokeVoidAsync("init", _canvasRef, _selfReference);
+        }
+        catch (JSException)
+        {
+            // 渲染脚本加载失败时保持界面可用。
+        }
+
+        SyncHud();
+    }
+
+    [JSInvokable]
+    public object OnFrame(double timestamp)
+    {
+        SyncHud();
+
+        var grid = new int[_game.Grid.Count];
+        for (int i = 0; i < _game.Grid.Count; i++)
+        {
+            grid[i] = _game.Grid[i];
+        }
+
+        return new
+        {
+            status = _game.Status.ToString().ToLowerInvariant(),
+            grid,
+            next = _game.Next,
+            clicks = _game.Clicks,
+            mistakes = _game.Mistakes,
+            elapsedMs = (int)Math.Round(_game.Elapsed.TotalMilliseconds),
+            bestMs = (int)Math.Round(_game.BestTime.TotalMilliseconds),
+            time = timestamp
+        };
+    }
+
+    [JSInvokable]
+    public void OnCommand(string command)
+    {
+        if (command.StartsWith("click:", StringComparison.Ordinal) && int.TryParse(command.AsSpan(6), out int index))
+        {
+            HandleClick(index);
+            StateHasChanged();
+            return;
+        }
+
+        switch (command)
+        {
+            case "start":
+            case "restart":
+                StartGame();
+                StateHasChanged();
+                break;
+        }
+    }
+
+    private void StartGame()
+    {
+        _game.Start();
+        PlaySound("start");
+        SyncHud();
+    }
+
+    private void HandleClick(int index)
+    {
+        if (_game.Status != SchulteStatus.Playing)
+        {
+            return;
+        }
+
+        bool hit = _game.Click(index);
+        PlaySound(hit ? "hit" : "miss");
+
+        if (_game.Status == SchulteStatus.Won)
+        {
+            _ = PersistBestAsync();
+        }
+
+        SyncHud();
+    }
+
+    private void SyncHud()
+    {
+        if (_hudNext == _game.Next
+            && _hudMistakes == _game.Mistakes
+            && _hudStatus == _game.Status)
+        {
+            return;
+        }
+
+        _hudNext = _game.Next;
+        _hudMistakes = _game.Mistakes;
+        _hudStatus = _game.Status;
+        StateHasChanged();
+    }
+
+    private void PlaySound(string kind)
+    {
+        IJSObjectReference? module = _module;
+        if (module is null)
+        {
+            return;
+        }
+
+        _ = InvokeSoundAsync(module, kind);
+    }
+
+    private static async Task InvokeSoundAsync(IJSObjectReference module, string kind)
+    {
+        try
+        {
+            await module.InvokeVoidAsync("playSound", kind);
+        }
+        catch (JSDisconnectedException)
+        {
+            // 页面已卸载，忽略。
+        }
+    }
+
+    private async Task PersistBestAsync()
+    {
+        IJSObjectReference? module = _module;
+        if (module is null)
+        {
+            return;
+        }
+
+        try
+        {
+            await module.InvokeVoidAsync("saveBest", _game.BestSeconds);
+        }
+        catch (JSDisconnectedException)
+        {
+            // 页面已卸载，忽略。
+        }
+    }
+
+    public async ValueTask DisposeAsync()
+    {
+        IJSObjectReference? module = _module;
+        _module = null;
+
+        if (module is not null)
+        {
+            try
+            {
+                await module.InvokeVoidAsync("dispose");
+                await module.DisposeAsync();
+            }
+            catch (JSDisconnectedException)
+            {
+                // 页面已卸载，忽略。
+            }
+        }
+
+        _selfReference?.Dispose();
+    }
+}

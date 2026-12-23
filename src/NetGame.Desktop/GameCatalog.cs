@@ -58,5 +58,6 @@ public static class GameCatalog
         new("霓虹打字测试", "Typing", 5246, "typing"),
         new("霓虹猜数字", "Guess", 5247, "guess"),
         new("霓虹24点", "24点", 5248, "math24"),
+        new("霓虹舒尔特方格", "Schulte", 5249, "schulte"),
     };
 }

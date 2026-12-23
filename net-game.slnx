@@ -49,5 +49,6 @@
     <Project Path="src/NetGame.Guess/NetGame.Guess.csproj" />
     <Project Path="src/NetGame.Tetris/NetGame.Tetris.csproj" />
     <Project Path="src/NetGame.Math24/NetGame.Math24.csproj" />
+    <Project Path="src/NetGame.Schulte/NetGame.Schulte.csproj" />
   </Folder>
 </Solution>
