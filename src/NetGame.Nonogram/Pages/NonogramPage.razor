@@ -1,0 +1,347 @@
+@using NetGame.Nonogram.Game
+@inject IJSRuntime JS
+@implements IAsyncDisposable
+
+<PageTitle>霓虹数织 · C# 11 + WebAssembly</PageTitle>
+
+<main class="game">
+    <GameHeader Title="霓虹数织" Stats="Stats" />
+
+    <section class="board">
+        <canvas class="board-canvas" @ref="_canvasRef"></canvas>
+
+        @if (_game.Status == NonogramStatus.Ready)
+        {
+            <GameOverlay Title="霓虹数织" ButtonText="开始解题" OnAction="StartGame">
+            每行每列的数字是连续涂黑段的长度，按提示涂黑或打叉 · 全部行与列都对上即完成 · 拖动可以连着涂
+            </GameOverlay>
+        }
+        else if (_game.Status == NonogramStatus.Over)
+        {
+            <GameOverlay Title="全部对上" IsOver="true" ButtonText="再来一题" OnAction="StartGame">
+            用时 <strong>@FormatTime(_game.TimeSeconds)</strong> · 提示 <strong>@_game.Hints</strong> 次 · 最佳 <strong>@FormatBest</strong>
+                @if (_isNewRecord)
+                {
+                    <span class="record">刷新纪录！</span>
+                }
+            </GameOverlay>
+        }
+    </section>
+
+    <footer class="game-footer">
+        <p class="hint">点格涂黑 · 再点为清除 · 打叉标记空格 · 拖动连涂 · M 切换模式 · H 提示</p>
+        <div class="pad">
+            <button type="button" class="pad-key" @onclick="ToggleMode">@ModeText</button>
+            <button type="button" class="pad-key" @onclick="Hint">提示</button>
+            <button type="button" class="pad-key" @onclick="() => StartWith(NonogramDifficulty.Easy)">8×8</button>
+            <button type="button" class="pad-key" @onclick="() => StartWith(NonogramDifficulty.Normal)">10×10</button>
+            <button type="button" class="pad-key" @onclick="() => StartWith(NonogramDifficulty.Hard)">12×12</button>
+            <button type="button" class="pad-key pad-restart" @onclick="StartGame">重新开始</button>
+        </div>
+    </footer>
+</main>
+
+@code {
+    private IReadOnlyList<StatItem> Stats => new StatItem[]
+    {
+        new StatItem("用时", FormatTime(_game.TimeSeconds)),
+        new StatItem("最佳", FormatBest),
+        new StatItem("已涂", _game.Filled)
+    };
+
+    private string FormatBest => _game.BestSeconds == 0 ? "—" : FormatTime(_game.BestSeconds);
+
+    private string ModeText => _mode == 1 ? "涂色模式" : "打叉模式";
+
+    private string FormatTime(int seconds)
+    {
+        int minutes = seconds / 60;
+        int rest = seconds % 60;
+        return $"{minutes}:{rest:00}";
+    }
+
+    private readonly NonogramGame _game = new();
+
+    private ElementReference _canvasRef;
+    private IJSObjectReference? _module;
+    private DotNetObjectReference<NonogramPage>? _selfReference;
+
+    private int _mode = 1;
+    private bool _isNewRecord;
+    private bool _initialized;
+    private double _lastTimestamp;
+
+    private int _hudSeconds = -1;
+    private int _hudFilled = -1;
+    private int _hudBest = -1;
+    private NonogramStatus _hudStatus = (NonogramStatus)(-1);
+
+    protected override async Task OnAfterRenderAsync(bool firstRender)
+    {
+        if (!firstRender || _initialized)
+        {
+            return;
+        }
+
+        _initialized = true;
+        _selfReference = DotNetObjectReference.Create(this);
+
+        try
+        {
+            _module = await JS.InvokeAsync<IJSObjectReference>("import", "./js/nonogram.js");
+
+            for (int i = 0; i < 3; i++)
+            {
+                int best = await _module.InvokeAsync<int>("loadBest", i);
+                _game.SetBest((NonogramDifficulty)i, best);
+            }
+
+            await _module.InvokeVoidAsync("init", _canvasRef, _selfReference);
+        }
+        catch (JSException)
+        {
+            // 渲染脚本加载失败时保持界面可用。
+        }
+
+        SyncHud();
+    }
+
+    [JSInvokable]
+    public object OnFrame(double timestamp)
+    {
+        if (_lastTimestamp > 0 && timestamp > _lastTimestamp)
+        {
+            _game.Update((timestamp - _lastTimestamp) / 1000.0);
+        }
+
+        _lastTimestamp = timestamp;
+        SyncHud();
+        return BuildFrame(timestamp);
+    }
+
+    [JSInvokable]
+    public void OnCommand(string command)
+    {
+        if (command.StartsWith("set:", StringComparison.Ordinal))
+        {
+            string[] parts = command.Split(':');
+            if (parts.Length == 3
+                && int.TryParse(parts[1], out int index)
+                && int.TryParse(parts[2], out int value))
+            {
+                SetCell(index, value);
+            }
+
+            return;
+        }
+
+        switch (command)
+        {
+            case "restart":
+            case "start":
+                StartGame();
+                break;
+            case "mode":
+                ToggleMode();
+                StateHasChanged();
+                break;
+            case "hint":
+                Hint();
+                break;
+            case "auto-pause":
+                break;
+        }
+    }
+
+    private void StartGame() => StartWith(_game.Difficulty);
+
+    private void StartWith(NonogramDifficulty difficulty)
+    {
+        _game.Start(difficulty);
+        _isNewRecord = false;
+        PlaySound("start");
+        SyncHud();
+    }
+
+    private void ToggleMode()
+    {
+        _mode = _mode == 1 ? 2 : 1;
+    }
+
+    private void Hint()
+    {
+        if (_game.Status != NonogramStatus.Running)
+        {
+            return;
+        }
+
+        int index = _game.Hint();
+        if (index < 0)
+        {
+            return;
+        }
+
+        PlaySound("hint");
+        if (_game.Status == NonogramStatus.Over)
+        {
+            CompleteGame();
+        }
+
+        SyncHud();
+    }
+
+    private void SetCell(int index, int value)
+    {
+        if (_game.Status == NonogramStatus.Ready)
+        {
+            StartGame();
+            return;
+        }
+
+        if (_game.Status != NonogramStatus.Running)
+        {
+            return;
+        }
+
+        SetOutcome outcome = _game.Set(index, value);
+        switch (outcome)
+        {
+            case SetOutcome.Idle:
+            case SetOutcome.Rejected:
+                return;
+            case SetOutcome.Completed:
+                CompleteGame();
+                break;
+            default:
+                PlaySound(value == 2 ? "mark" : value == 1 ? "paint" : "clear");
+                break;
+        }
+
+        SyncHud();
+    }
+
+    private void CompleteGame()
+    {
+        PlaySound("win");
+        _isNewRecord = _game.IsNewRecord;
+        _ = PersistBestAsync();
+        SyncHud();
+    }
+
+    private object BuildFrame(double timestamp)
+    {
+        int size = _game.Size;
+        var state = new int[_game.CellCount];
+        for (int i = 0; i < state.Length; i++)
+        {
+            state[i] = _game.At(i);
+        }
+
+        var rowClues = new int[size][];
+        for (int row = 0; row < size; row++)
+        {
+            rowClues[row] = _game.RowClues[row];
+        }
+
+        var colClues = new int[size][];
+        for (int col = 0; col < size; col++)
+        {
+            colClues[col] = _game.ColClues[col];
+        }
+
+        return new
+        {
+            size,
+            status = _game.Status.ToString().ToLowerInvariant(),
+            difficulty = (int)_game.Difficulty,
+            seconds = _game.TimeSeconds,
+            filled = _game.Filled,
+            mode = _mode,
+            hint = _game.LastHintIndex,
+            rowClues,
+            colClues,
+            time = timestamp,
+            state
+        };
+    }
+
+    private void SyncHud()
+    {
+        if (_hudSeconds == _game.TimeSeconds
+            && _hudFilled == _game.Filled
+            && _hudBest == _game.BestSeconds
+            && _hudStatus == _game.Status)
+        {
+            return;
+        }
+
+        _hudSeconds = _game.TimeSeconds;
+        _hudFilled = _game.Filled;
+        _hudBest = _game.BestSeconds;
+        _hudStatus = _game.Status;
+
+        StateHasChanged();
+    }
+
+    private void PlaySound(string kind)
+    {
+        IJSObjectReference? module = _module;
+        if (module is null)
+        {
+            return;
+        }
+
+        _ = InvokeSoundAsync(module, kind);
+    }
+
+    private static async Task InvokeSoundAsync(IJSObjectReference module, string kind)
+    {
+        try
+        {
+            await module.InvokeVoidAsync("playSound", kind);
+        }
+        catch (JSDisconnectedException)
+        {
+            // 页面已卸载，忽略。
+        }
+    }
+
+    private async Task PersistBestAsync()
+    {
+        IJSObjectReference? module = _module;
+        if (module is null)
+        {
+            return;
+        }
+
+        try
+        {
+            await module.InvokeVoidAsync("saveBest", (int)_game.Difficulty, _game.BestSeconds);
+        }
+        catch (JSDisconnectedException)
+        {
+            // 页面已卸载，忽略。
+        }
+    }
+
+    public async ValueTask DisposeAsync()
+    {
+        IJSObjectReference? module = _module;
+        _module = null;
+
+        if (module is not null)
+        {
+            try
+            {
+                await module.InvokeVoidAsync("dispose");
+                await module.DisposeAsync();
+            }
+            catch (JSDisconnectedException)
+            {
+                // 页面已卸载，忽略。
+            }
+        }
+
+        _selfReference?.Dispose();
+    }
+}
