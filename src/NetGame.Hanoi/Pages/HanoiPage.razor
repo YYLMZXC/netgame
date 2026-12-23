@@ -1,0 +1,305 @@
+@using NetGame.Hanoi.Game
+@inject IJSRuntime JS
+@implements IAsyncDisposable
+
+<PageTitle>霓虹汉诺塔 · C# 11 + WebAssembly</PageTitle>
+
+<main class="game">
+    <GameHeader Title="霓虹汉诺塔" Stats="Stats" />
+
+    <section class="board">
+        <canvas class="board-canvas" @ref="_canvasRef"></canvas>
+
+        @if (_game.Status == HanoiStatus.Ready)
+        {
+            <GameOverlay Title="霓虹汉诺塔" ButtonText="开始移动" OnAction="StartGame">
+            点一根柱子拿起最上面的圆盘，再点另一根柱子放下 · 大盘不能压在小盘上 · 把所有圆盘从最左搬到最右即通关，用最少步数搬完就是完美通关
+            </GameOverlay>
+        }
+        else if (_game.Status == HanoiStatus.Over)
+        {
+            <GameOverlay Title="@(_game.IsPerfect ? "完美通关" : "全部搬到最右")" IsOver="true" ButtonText="再来一局" OnAction="StartGame">
+            步数 <strong>@_game.Moves</strong> / 最少 <strong>@_game.OptimalMoves</strong> · 用时 <strong>@FormatTime(_game.TimeSeconds)</strong> · 最佳 <strong>@FormatBestMoves</strong>
+                @if (_isNewRecord)
+                {
+                    <span class="record">刷新纪录！</span>
+                }
+            </GameOverlay>
+        }
+    </section>
+
+    <footer class="game-footer">
+        <p class="hint">点柱子拿起 / 放下圆盘 · 大盘不能压小盘 · 1/2/3 键也可操作 · U 撤销 · R 重开</p>
+        <div class="pad">
+            <button type="button" class="pad-key" @onclick="() => StartWith(3)">3 盘</button>
+            <button type="button" class="pad-key" @onclick="() => StartWith(4)">4 盘</button>
+            <button type="button" class="pad-key" @onclick="() => StartWith(5)">5 盘</button>
+            <button type="button" class="pad-key" @onclick="() => StartWith(6)">6 盘</button>
+            <button type="button" class="pad-key" disabled="@(!_game.CanUndo)" @onclick="Undo">撤销</button>
+            <button type="button" class="pad-key pad-restart" @onclick="StartGame">重新开始</button>
+        </div>
+    </footer>
+</main>
+
+@code {
+    private IReadOnlyList<StatItem> Stats => new StatItem[]
+    {
+        new StatItem("步数", _game.Moves),
+        new StatItem("用时", FormatTime(_game.TimeSeconds)),
+        new StatItem("最佳", FormatBestMoves)
+    };
+
+    private string FormatBestMoves => _game.BestMoves == 0 ? "—" : $"{_game.BestMoves} 步";
+
+    private string FormatTime(int seconds)
+    {
+        int minutes = seconds / 60;
+        int rest = seconds % 60;
+        return $"{minutes}:{rest:00}";
+    }
+
+    private readonly HanoiGame _game = new();
+
+    private ElementReference _canvasRef;
+    private IJSObjectReference? _module;
+    private DotNetObjectReference<HanoiPage>? _selfReference;
+
+    private bool _isNewRecord;
+    private bool _initialized;
+    private double _lastTimestamp;
+
+    private int _hudSeconds = -1;
+    private int _hudMoves = -1;
+    private int _hudBest = -1;
+    private bool _hudCanUndo;
+    private HanoiStatus _hudStatus = (HanoiStatus)(-1);
+
+    protected override async Task OnAfterRenderAsync(bool firstRender)
+    {
+        if (!firstRender || _initialized)
+        {
+            return;
+        }
+
+        _initialized = true;
+        _selfReference = DotNetObjectReference.Create(this);
+
+        try
+        {
+            _module = await JS.InvokeAsync<IJSObjectReference>("import", "./js/hanoi.js");
+
+            for (int disks = HanoiGame.MinDisks; disks <= HanoiGame.MaxDisks; disks++)
+            {
+                int moves = await _module.InvokeAsync<int>("loadBestMoves", disks);
+                int seconds = await _module.InvokeAsync<int>("loadBestTime", disks);
+                _game.SetBest(disks, moves, seconds);
+            }
+
+            await _module.InvokeVoidAsync("init", _canvasRef, _selfReference);
+        }
+        catch (JSException)
+        {
+            // 渲染脚本加载失败时保持界面可用。
+        }
+
+        SyncHud();
+    }
+
+    [JSInvokable]
+    public object OnFrame(double timestamp)
+    {
+        if (_lastTimestamp > 0 && timestamp > _lastTimestamp)
+        {
+            _game.Update((timestamp - _lastTimestamp) / 1000.0);
+        }
+
+        _lastTimestamp = timestamp;
+        SyncHud();
+        return BuildFrame(timestamp);
+    }
+
+    [JSInvokable]
+    public void OnCommand(string command)
+    {
+        if (command.StartsWith("peg:", StringComparison.Ordinal))
+        {
+            if (int.TryParse(command.AsSpan(4), out int peg))
+            {
+                HandleOutcome(_game.TapPeg(peg));
+            }
+
+            StateHasChanged();
+            return;
+        }
+
+        switch (command)
+        {
+            case "start":
+            case "restart":
+                StartGame();
+                StateHasChanged();
+                break;
+            case "undo":
+                Undo();
+                break;
+        }
+    }
+
+    private void StartGame() => StartWith(_game.Disks);
+
+    private void StartWith(int disks)
+    {
+        _game.Start(disks);
+        _isNewRecord = false;
+        PlaySound("start");
+        SyncHud();
+    }
+
+    private void Undo()
+    {
+        if (!_game.Undo())
+        {
+            return;
+        }
+
+        PlaySound("undo");
+        SyncHud();
+    }
+
+    private void HandleOutcome(HanoiOutcome outcome)
+    {
+        switch (outcome)
+        {
+            case HanoiOutcome.Picked:
+                PlaySound("pick");
+                break;
+            case HanoiOutcome.Deselected:
+                PlaySound("pick");
+                break;
+            case HanoiOutcome.Moved:
+                PlaySound("move");
+                break;
+            case HanoiOutcome.Rejected:
+                PlaySound("reject");
+                break;
+            case HanoiOutcome.Completed:
+                PlaySound("win");
+                _isNewRecord = _game.IsNewMovesRecord || _game.IsNewTimeRecord;
+                _ = PersistBestAsync();
+                break;
+            default:
+                return;
+        }
+
+        SyncHud();
+    }
+
+    private object BuildFrame(double timestamp)
+    {
+        var pegs = new int[3][];
+        for (int i = 0; i < pegs.Length; i++)
+        {
+            pegs[i] = _game.Peg(i).ToArray();
+        }
+
+        var valid = new bool[3];
+        for (int i = 0; i < valid.Length; i++)
+        {
+            valid[i] = _game.CanMoveSelectedTo(i);
+        }
+
+        return new
+        {
+            status = _game.Status.ToString().ToLowerInvariant(),
+            disks = _game.Disks,
+            moves = _game.Moves,
+            optimal = _game.OptimalMoves,
+            selected = _game.SelectedPeg,
+            valid,
+            pegs,
+            time = timestamp
+        };
+    }
+
+    private void SyncHud()
+    {
+        if (_hudSeconds == _game.TimeSeconds
+            && _hudMoves == _game.Moves
+            && _hudBest == _game.BestMoves
+            && _hudCanUndo == _game.CanUndo
+            && _hudStatus == _game.Status)
+        {
+            return;
+        }
+
+        _hudSeconds = _game.TimeSeconds;
+        _hudMoves = _game.Moves;
+        _hudBest = _game.BestMoves;
+        _hudCanUndo = _game.CanUndo;
+        _hudStatus = _game.Status;
+
+        StateHasChanged();
+    }
+
+    private void PlaySound(string kind)
+    {
+        IJSObjectReference? module = _module;
+        if (module is null)
+        {
+            return;
+        }
+
+        _ = InvokeSoundAsync(module, kind);
+    }
+
+    private static async Task InvokeSoundAsync(IJSObjectReference module, string kind)
+    {
+        try
+        {
+            await module.InvokeVoidAsync("playSound", kind);
+        }
+        catch (JSDisconnectedException)
+        {
+            // 页面已卸载，忽略。
+        }
+    }
+
+    private async Task PersistBestAsync()
+    {
+        IJSObjectReference? module = _module;
+        if (module is null)
+        {
+            return;
+        }
+
+        try
+        {
+            await module.InvokeVoidAsync("saveBest", _game.Disks, _game.BestMoves, _game.BestSeconds);
+        }
+        catch (JSDisconnectedException)
+        {
+            // 页面已卸载，忽略。
+        }
+    }
+
+    public async ValueTask DisposeAsync()
+    {
+        IJSObjectReference? module = _module;
+        _module = null;
+
+        if (module is not null)
+        {
+            try
+            {
+                await module.InvokeVoidAsync("dispose");
+                await module.DisposeAsync();
+            }
+            catch (JSDisconnectedException)
+            {
+                // 页面已卸载，忽略。
+            }
+        }
+
+        _selfReference?.Dispose();
+    }
+}

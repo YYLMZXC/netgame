@@ -32,6 +32,7 @@
     <Project Path="src/NetGame.Nonogram/NetGame.Nonogram.csproj" />
     <Project Path="src/NetGame.Solitaire/NetGame.Solitaire.csproj" />
     <Project Path="src/NetGame.Stack/NetGame.Stack.csproj" />
+    <Project Path="src/NetGame.Hanoi/NetGame.Hanoi.csproj" />
     <Project Path="src/NetGame.Tetris/NetGame.Tetris.csproj" />
   </Folder>
 </Solution>
