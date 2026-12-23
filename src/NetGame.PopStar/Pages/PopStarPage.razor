@@ -1,0 +1,235 @@
+@using NetGame.PopStar.Game
+@inject IJSRuntime JS
+@implements IAsyncDisposable
+
+<PageTitle>霓虹消灭星星 · C# 11 + WebAssembly</PageTitle>
+
+<main class="game">
+    <GameHeader Title="霓虹消灭星星" Stats="Stats" />
+
+    <section class="board">
+        <canvas class="board-canvas" @ref="_canvasRef"></canvas>
+
+        @if (_game.Status == PopStarStatus.Ready)
+        {
+            <GameOverlay Title="霓虹消灭星星" ButtonText="开始" OnAction="StartGame">
+                点击两个及以上相邻的同色星星即可消除 · 得分 n×(n−1)，清空盘面额外奖励 · 无可消除时结束
+            </GameOverlay>
+        }
+        else if (_game.Status == PopStarStatus.Over)
+        {
+            <GameOverlay Title="本局结束" IsOver="true" ButtonText="再来一局" OnAction="StartGame">
+                得分 <strong>@_game.Score</strong> · 剩余 <strong>@_game.RemainingBlocks()</strong> · 最佳 <strong>@FormatBest</strong>
+                @if (_game.IsNewBest)
+                {
+                    <span class="record">刷新纪录！</span>
+                }
+            </GameOverlay>
+        }
+    </section>
+
+    <footer class="game-footer">
+        <p class="hint">点击同色相邻星星消除 · 悬停预览可消除数量 · Esc 重新开始</p>
+        <div class="pad">
+            <button type="button" class="pad-key pad-restart" @onclick="StartGame">重新开始</button>
+        </div>
+    </footer>
+</main>
+
+@code {
+    private IReadOnlyList<StatItem> Stats => new StatItem[]
+    {
+        new StatItem("得分", _game.Score),
+        new StatItem("剩余", _game.RemainingBlocks()),
+        new StatItem("最佳", FormatBest)
+    };
+
+    private string FormatBest => _game.BestScore == 0 ? "—" : $"{_game.BestScore}";
+
+    private readonly PopStarGame _game = new();
+
+    private ElementReference _canvasRef;
+    private IJSObjectReference? _module;
+    private DotNetObjectReference<PopStarPage>? _selfReference;
+
+    private bool _initialized;
+    private int _lastPersistedBest;
+
+    private int _hudScore = -1;
+    private PopStarStatus _hudStatus = (PopStarStatus)(-1);
+
+    protected override async Task OnAfterRenderAsync(bool firstRender)
+    {
+        if (!firstRender || _initialized)
+        {
+            return;
+        }
+
+        _initialized = true;
+        _selfReference = DotNetObjectReference.Create(this);
+
+        try
+        {
+            _module = await JS.InvokeAsync<IJSObjectReference>("import", "./js/popstar.js");
+            int saved = await _module.InvokeAsync<int>("loadBest");
+            _game.SetBest(saved);
+            _lastPersistedBest = saved;
+            await _module.InvokeVoidAsync("init", _canvasRef, _selfReference);
+        }
+        catch (JSException)
+        {
+            // 渲染脚本加载失败时保持界面可用。
+        }
+
+        SyncHud();
+    }
+
+    [JSInvokable]
+    public object OnFrame()
+    {
+        SyncHud();
+        PersistBestIfIncreased();
+        return Snapshot();
+    }
+
+    [JSInvokable]
+    public object OnClick(int index)
+    {
+        if (_game.Status == PopStarStatus.Playing)
+        {
+            bool cleared = _game.Click(index);
+            if (cleared)
+            {
+                PlaySound("clear");
+            }
+            else
+            {
+                PlaySound("noop");
+            }
+        }
+
+        SyncHud();
+        PersistBestIfIncreased();
+        return Snapshot();
+    }
+
+    [JSInvokable]
+    public void OnCommand(string command)
+    {
+        switch (command)
+        {
+            case "start":
+            case "restart":
+                StartGame();
+                StateHasChanged();
+                break;
+        }
+    }
+
+    private object Snapshot()
+    {
+        return new
+        {
+            status = _game.Status.ToString().ToLowerInvariant(),
+            grid = _game.Flatten(),
+            score = _game.Score,
+            best = _game.BestScore,
+            remaining = _game.RemainingBlocks(),
+            lastClearCount = _game.LastClearCount,
+            lastClearScore = _game.LastClearScore,
+            isNewBest = _game.IsNewBest
+        };
+    }
+
+    private void StartGame()
+    {
+        _game.Start();
+        PlaySound("start");
+        SyncHud();
+    }
+
+    private void PersistBestIfIncreased()
+    {
+        if (_game.BestScore <= _lastPersistedBest)
+        {
+            return;
+        }
+
+        _lastPersistedBest = _game.BestScore;
+        _ = PersistBestAsync();
+    }
+
+    private void SyncHud()
+    {
+        if (_hudScore == _game.Score && _hudStatus == _game.Status)
+        {
+            return;
+        }
+
+        _hudScore = _game.Score;
+        _hudStatus = _game.Status;
+        StateHasChanged();
+    }
+
+    private void PlaySound(string kind)
+    {
+        IJSObjectReference? module = _module;
+        if (module is null)
+        {
+            return;
+        }
+
+        _ = InvokeSoundAsync(module, kind);
+    }
+
+    private static async Task InvokeSoundAsync(IJSObjectReference module, string kind)
+    {
+        try
+        {
+            await module.InvokeVoidAsync("playSound", kind);
+        }
+        catch (JSDisconnectedException)
+        {
+            // 页面已卸载，忽略。
+        }
+    }
+
+    private async Task PersistBestAsync()
+    {
+        IJSObjectReference? module = _module;
+        if (module is null)
+        {
+            return;
+        }
+
+        try
+        {
+            await module.InvokeVoidAsync("saveBest", _game.BestScore);
+        }
+        catch (JSDisconnectedException)
+        {
+            // 页面已卸载，忽略。
+        }
+    }
+
+    public async ValueTask DisposeAsync()
+    {
+        IJSObjectReference? module = _module;
+        _module = null;
+
+        if (module is not null)
+        {
+            try
+            {
+                await module.InvokeVoidAsync("dispose");
+                await module.DisposeAsync();
+            }
+            catch (JSDisconnectedException)
+            {
+                // 页面已卸载，忽略。
+            }
+        }
+
+        _selfReference?.Dispose();
+    }
+}

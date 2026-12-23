@@ -52,5 +52,6 @@
     <Project Path="src/NetGame.Schulte/NetGame.Schulte.csproj" />
     <Project Path="src/NetGame.Stroop/NetGame.Stroop.csproj" />
     <Project Path="src/NetGame.KnifeHit/NetGame.KnifeHit.csproj" />
+    <Project Path="src/NetGame.PopStar/NetGame.PopStar.csproj" />
   </Folder>
 </Solution>

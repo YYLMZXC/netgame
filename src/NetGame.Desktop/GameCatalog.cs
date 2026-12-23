@@ -61,5 +61,6 @@ public static class GameCatalog
         new("霓虹舒尔特方格", "Schulte", 5249, "schulte"),
         new("霓虹Stroop色彩测试", "Stroop", 5250, "stroop"),
         new("霓虹见缝插针", "KnifeHit", 5251, "knifehit"),
+        new("霓虹消灭星星", "PopStar", 5252, "popstar"),
     };
 }
