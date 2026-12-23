@@ -1,0 +1,259 @@
+@using NetGame.Reaction.Game
+@inject IJSRuntime JS
+@implements IAsyncDisposable
+
+<PageTitle>霓虹反应测试 · C# 11 + WebAssembly</PageTitle>
+
+<main class="game">
+    <GameHeader Title="霓虹反应测试" Stats="Stats" />
+
+    <section class="board">
+        <canvas class="board-canvas" @ref="_canvasRef"></canvas>
+
+        @if (_game.Status == ReactionStatus.Ready)
+        {
+            <GameOverlay Title="霓虹反应测试" ButtonText="开始测试" OnAction="StartGame">
+            每轮先随机等待 1.2~3.0 秒，画面变绿后立刻点击 · 抢跑算本轮失败、点击重来 · 共五轮，取平均毫秒数，越低越好
+            </GameOverlay>
+        }
+        else if (_game.Status == ReactionStatus.Over)
+        {
+            <GameOverlay Title="五轮结束" IsOver="true" ButtonText="再测一次" OnAction="StartGame">
+                平均 <strong>@_game.AverageMs ms</strong> · 最佳 <strong>@FormatBest</strong>
+                @if (_game.IsNewBest)
+                {
+                    <span class="record">刷新纪录！</span>
+                }
+            </GameOverlay>
+        }
+    </section>
+
+    <footer class="game-footer">
+        <p class="hint">变绿立刻点击 / 按空格 · 抢跑本轮重来 · Esc 重开</p>
+        <div class="pad">
+            <button type="button" class="pad-key pad-press" @onclick="Press">点击反应</button>
+            <button type="button" class="pad-key pad-restart" @onclick="StartGame">重新开始</button>
+        </div>
+    </footer>
+</main>
+
+@code {
+    private IReadOnlyList<StatItem> Stats => new StatItem[]
+    {
+        new StatItem("轮次", $"{Math.Min(_game.Round, ReactionGame.TotalRounds)}/{ReactionGame.TotalRounds}"),
+        new StatItem("上次", _game.LastMs == 0 ? "—" : $"{_game.LastMs} ms"),
+        new StatItem("最佳", FormatBest)
+    };
+
+    private string FormatBest => _game.Best == 0 ? "—" : $"{_game.Best} ms";
+
+    private readonly ReactionGame _game = new();
+
+    private ElementReference _canvasRef;
+    private IJSObjectReference? _module;
+    private DotNetObjectReference<ReactionPage>? _selfReference;
+
+    private bool _initialized;
+    private double _lastTimestamp = -1;
+
+    private int _hudRound = -1;
+    private int _hudLast = -1;
+    private int _hudBest = -1;
+    private ReactionStatus _hudStatus = (ReactionStatus)(-1);
+
+    protected override async Task OnAfterRenderAsync(bool firstRender)
+    {
+        if (!firstRender || _initialized)
+        {
+            return;
+        }
+
+        _initialized = true;
+        _selfReference = DotNetObjectReference.Create(this);
+
+        try
+        {
+            _module = await JS.InvokeAsync<IJSObjectReference>("import", "./js/reaction.js");
+            int saved = await _module.InvokeAsync<int>("loadBest");
+            _game.SetBest(saved);
+            await _module.InvokeVoidAsync("init", _canvasRef, _selfReference);
+        }
+        catch (JSException)
+        {
+            // 渲染脚本加载失败时保持界面可用。
+        }
+
+        SyncHud();
+    }
+
+    [JSInvokable]
+    public object OnFrame(double timestamp)
+    {
+        if (_lastTimestamp > 0)
+        {
+            double dt = Math.Clamp((timestamp - _lastTimestamp) / 1000, 0, 0.05);
+            _game.Update(dt);
+        }
+
+        _lastTimestamp = timestamp;
+        SyncHud();
+
+        var results = new int[ReactionGame.TotalRounds];
+        for (int i = 0; i < results.Length; i++)
+        {
+            results[i] = i < _game.Results.Count ? _game.Results[i] : 0;
+        }
+
+        return new
+        {
+            status = _game.Status.ToString().ToLowerInvariant(),
+            round = _game.Round,
+            rounds = ReactionGame.TotalRounds,
+            last = _game.LastMs,
+            average = _game.AverageMs,
+            best = _game.Best,
+            results,
+            wait = _game.DelayRemaining,
+            elapsed = _game.Elapsed,
+            time = timestamp
+        };
+    }
+
+    [JSInvokable]
+    public void OnCommand(string command)
+    {
+        switch (command)
+        {
+            case "press":
+                Press();
+                StateHasChanged();
+                break;
+            case "start":
+            case "restart":
+                StartGame();
+                StateHasChanged();
+                break;
+        }
+    }
+
+    private void StartGame()
+    {
+        _game.Start();
+        PlaySound("start");
+        SyncHud();
+    }
+
+    private void Press()
+    {
+        if (_game.Status == ReactionStatus.Ready)
+        {
+            StartGame();
+            return;
+        }
+
+        if (_game.Status == ReactionStatus.Over)
+        {
+            return;
+        }
+
+        int ms = _game.Press();
+        if (ms > 0)
+        {
+            PlaySound("hit");
+        }
+        else if (_game.Status == ReactionStatus.TooSoon)
+        {
+            PlaySound("reject");
+        }
+        else
+        {
+            PlaySound("retry");
+        }
+
+        if (_game.Status == ReactionStatus.Over)
+        {
+            _ = PersistBestAsync();
+        }
+
+        SyncHud();
+    }
+
+    private void SyncHud()
+    {
+        if (_hudRound == _game.Round
+            && _hudLast == _game.LastMs
+            && _hudBest == _game.Best
+            && _hudStatus == _game.Status)
+        {
+            return;
+        }
+
+        _hudRound = _game.Round;
+        _hudLast = _game.LastMs;
+        _hudBest = _game.Best;
+        _hudStatus = _game.Status;
+        StateHasChanged();
+    }
+
+    private void PlaySound(string kind)
+    {
+        IJSObjectReference? module = _module;
+        if (module is null)
+        {
+            return;
+        }
+
+        _ = InvokeSoundAsync(module, kind);
+    }
+
+    private static async Task InvokeSoundAsync(IJSObjectReference module, string kind)
+    {
+        try
+        {
+            await module.InvokeVoidAsync("playSound", kind);
+        }
+        catch (JSDisconnectedException)
+        {
+            // 页面已卸载，忽略。
+        }
+    }
+
+    private async Task PersistBestAsync()
+    {
+        IJSObjectReference? module = _module;
+        if (module is null)
+        {
+            return;
+        }
+
+        try
+        {
+            await module.InvokeVoidAsync("saveBest", _game.Best);
+        }
+        catch (JSDisconnectedException)
+        {
+            // 页面已卸载，忽略。
+        }
+    }
+
+    public async ValueTask DisposeAsync()
+    {
+        IJSObjectReference? module = _module;
+        _module = null;
+
+        if (module is not null)
+        {
+            try
+            {
+                await module.InvokeVoidAsync("dispose");
+                await module.DisposeAsync();
+            }
+            catch (JSDisconnectedException)
+            {
+                // 页面已卸载，忽略。
+            }
+        }
+
+        _selfReference?.Dispose();
+    }
+}

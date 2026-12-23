@@ -42,6 +42,7 @@
     <Project Path="src/NetGame.WaterSort/NetGame.WaterSort.csproj" />
     <Project Path="src/NetGame.Darts/NetGame.Darts.csproj" />
     <Project Path="src/NetGame.Wordle/NetGame.Wordle.csproj" />
+    <Project Path="src/NetGame.Reaction/NetGame.Reaction.csproj" />
     <Project Path="src/NetGame.Tetris/NetGame.Tetris.csproj" />
   </Folder>
 </Solution>

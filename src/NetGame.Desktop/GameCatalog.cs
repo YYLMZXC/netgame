@@ -52,5 +52,6 @@ public static class GameCatalog
         new("霓虹倒水排序", "Water Sort", 5240, "watersort"),
         new("霓虹飞镖", "Darts", 5241, "darts"),
         new("霓虹猜词", "Wordle", 5242, "wordle"),
+        new("霓虹反应测试", "Reaction", 5243, "reaction"),
     };
 }
