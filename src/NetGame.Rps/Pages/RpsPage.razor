@@ -1,0 +1,263 @@
+@using NetGame.Rps.Game
+@inject IJSRuntime JS
+@implements IAsyncDisposable
+
+<PageTitle>霓虹猜拳 · C# 11 + WebAssembly</PageTitle>
+
+<main class="game">
+    <GameHeader Title="霓虹猜拳" Stats="Stats" />
+
+    <section class="board">
+        <canvas class="board-canvas" @ref="_canvasRef"></canvas>
+
+        @if (_game.Status == RpsStatus.Ready)
+        {
+            <GameOverlay Title="霓虹猜拳" ButtonText="开始猜拳" OnAction="StartGame">
+            先赢三局者胜 · 平局不计分 · 石头赢剪刀、剪刀赢布、布赢石头 · 连胜与最佳连胜跨场次保留
+            </GameOverlay>
+        }
+        else if (_game.Status != RpsStatus.Playing)
+        {
+            <GameOverlay Title="@(_game.Status == RpsStatus.Won ? "你赢了这场" : "电脑赢了这场")" IsOver="true" ButtonText="再来一场" OnAction="StartGame">
+                你 <strong>@_game.PlayerWins</strong> · 电脑 <strong>@_game.CpuWins</strong> · 平局 <strong>@_game.Draws</strong> · 最佳连胜 <strong>@_game.BestStreak</strong>
+                @if (_game.IsNewBest)
+                {
+                    <span class="record">连胜新纪录！</span>
+                }
+            </GameOverlay>
+        }
+    </section>
+
+    <footer class="game-footer">
+        <p class="hint">点手势或按 1 石头 · 2 剪刀 · 3 布 · Esc 重开</p>
+        <div class="pad pad-three">
+            <button type="button" class="pad-key pad-rock" disabled="@(_game.Status != RpsStatus.Playing)" @onclick="() => Play(RpsMove.Rock)">石头</button>
+            <button type="button" class="pad-key pad-scissors" disabled="@(_game.Status != RpsStatus.Playing)" @onclick="() => Play(RpsMove.Scissors)">剪刀</button>
+            <button type="button" class="pad-key pad-paper" disabled="@(_game.Status != RpsStatus.Playing)" @onclick="() => Play(RpsMove.Paper)">布</button>
+        </div>
+        <div class="pad">
+            <button type="button" class="pad-key pad-restart" @onclick="StartGame">重新开始</button>
+        </div>
+    </footer>
+</main>
+
+@code {
+    private IReadOnlyList<StatItem> Stats => new StatItem[]
+    {
+        new StatItem("你", _game.PlayerWins),
+        new StatItem("电脑", _game.CpuWins),
+        new StatItem("连胜", _game.Streak)
+    };
+
+    private readonly RpsGame _game = new();
+
+    private ElementReference _canvasRef;
+    private IJSObjectReference? _module;
+    private DotNetObjectReference<RpsPage>? _selfReference;
+
+    private bool _initialized;
+
+    private int _hudPlayer = -1;
+    private int _hudCpu = -1;
+    private int _hudStreak = -1;
+    private int _hudRounds = -1;
+    private RpsStatus _hudStatus = (RpsStatus)(-1);
+
+    protected override async Task OnAfterRenderAsync(bool firstRender)
+    {
+        if (!firstRender || _initialized)
+        {
+            return;
+        }
+
+        _initialized = true;
+        _selfReference = DotNetObjectReference.Create(this);
+
+        try
+        {
+            _module = await JS.InvokeAsync<IJSObjectReference>("import", "./js/rps.js");
+            int saved = await _module.InvokeAsync<int>("loadBest");
+            _game.SetBestStreak(saved);
+            await _module.InvokeVoidAsync("init", _canvasRef, _selfReference);
+        }
+        catch (JSException)
+        {
+            // 渲染脚本加载失败时保持界面可用。
+        }
+
+        SyncHud();
+    }
+
+    [JSInvokable]
+    public object OnFrame(double timestamp)
+    {
+        SyncHud();
+
+        var history = new List<object>(_game.History.Count);
+        foreach (RpsRound round in _game.History)
+        {
+            history.Add(new
+            {
+                player = (int)round.Player,
+                cpu = (int)round.Cpu,
+                outcome = round.Outcome.ToString().ToLowerInvariant()
+            });
+        }
+
+        return new
+        {
+            status = _game.Status.ToString().ToLowerInvariant(),
+            playerWins = _game.PlayerWins,
+            cpuWins = _game.CpuWins,
+            draws = _game.Draws,
+            streak = _game.Streak,
+            best = _game.BestStreak,
+            lastPlayer = _game.LastPlayer is null ? -1 : (int)_game.LastPlayer,
+            lastCpu = _game.LastCpu is null ? -1 : (int)_game.LastCpu,
+            lastOutcome = _game.LastOutcome?.ToString().ToLowerInvariant() ?? string.Empty,
+            history,
+            time = timestamp
+        };
+    }
+
+    [JSInvokable]
+    public void OnCommand(string command)
+    {
+        switch (command)
+        {
+            case "rock":
+                Play(RpsMove.Rock);
+                StateHasChanged();
+                break;
+            case "scissors":
+                Play(RpsMove.Scissors);
+                StateHasChanged();
+                break;
+            case "paper":
+                Play(RpsMove.Paper);
+                StateHasChanged();
+                break;
+            case "start":
+            case "restart":
+                StartGame();
+                StateHasChanged();
+                break;
+        }
+    }
+
+    private void StartGame()
+    {
+        _game.Start();
+        PlaySound("start");
+        SyncHud();
+    }
+
+    private void Play(RpsMove move)
+    {
+        if (_game.Status != RpsStatus.Playing)
+        {
+            return;
+        }
+
+        RpsOutcome? outcome = _game.Play(move);
+        if (outcome is null)
+        {
+            return;
+        }
+
+        PlaySound(outcome switch
+        {
+            RpsOutcome.Win => "win",
+            RpsOutcome.Lose => "lose",
+            _ => "draw"
+        });
+
+        if (_game.Status != RpsStatus.Playing)
+        {
+            _ = PersistBestAsync();
+        }
+
+        SyncHud();
+    }
+
+    private void SyncHud()
+    {
+        if (_hudPlayer == _game.PlayerWins
+            && _hudCpu == _game.CpuWins
+            && _hudStreak == _game.Streak
+            && _hudRounds == _game.Rounds
+            && _hudStatus == _game.Status)
+        {
+            return;
+        }
+
+        _hudPlayer = _game.PlayerWins;
+        _hudCpu = _game.CpuWins;
+        _hudStreak = _game.Streak;
+        _hudRounds = _game.Rounds;
+        _hudStatus = _game.Status;
+        StateHasChanged();
+    }
+
+    private void PlaySound(string kind)
+    {
+        IJSObjectReference? module = _module;
+        if (module is null)
+        {
+            return;
+        }
+
+        _ = InvokeSoundAsync(module, kind);
+    }
+
+    private static async Task InvokeSoundAsync(IJSObjectReference module, string kind)
+    {
+        try
+        {
+            await module.InvokeVoidAsync("playSound", kind);
+        }
+        catch (JSDisconnectedException)
+        {
+            // 页面已卸载，忽略。
+        }
+    }
+
+    private async Task PersistBestAsync()
+    {
+        IJSObjectReference? module = _module;
+        if (module is null)
+        {
+            return;
+        }
+
+        try
+        {
+            await module.InvokeVoidAsync("saveBest", _game.BestStreak);
+        }
+        catch (JSDisconnectedException)
+        {
+            // 页面已卸载，忽略。
+        }
+    }
+
+    public async ValueTask DisposeAsync()
+    {
+        IJSObjectReference? module = _module;
+        _module = null;
+
+        if (module is not null)
+        {
+            try
+            {
+                await module.InvokeVoidAsync("dispose");
+                await module.DisposeAsync();
+            }
+            catch (JSDisconnectedException)
+            {
+                // 页面已卸载，忽略。
+            }
+        }
+
+        _selfReference?.Dispose();
+    }
+}
