@@ -1,0 +1,238 @@
+@using NetGame.Stroop.Game
+@inject IJSRuntime JS
+@implements IAsyncDisposable
+
+<PageTitle>霓虹 Stroop 色彩测试 · C# 11 + WebAssembly</PageTitle>
+
+<main class="game">
+    <GameHeader Title="霓虹 Stroop 色彩测试" Stats="Stats" />
+
+    <section class="board">
+        <canvas class="board-canvas" @ref="_canvasRef"></canvas>
+
+        @if (_game.Status == StroopStatus.Ready)
+        {
+            <GameOverlay Title="Stroop 色彩测试" ButtonText="开始" OnAction="StartGame">
+            屏幕上的词是一种颜色，但用另一种颜色写出来 · 请选出墨水的颜色（不是词义）· 共 20 题，越快越准越好
+            </GameOverlay>
+        }
+        else if (_game.Status == StroopStatus.Over)
+        {
+            <GameOverlay Title="测试完成" IsOver="true" ButtonText="再测一次" OnAction="StartGame">
+                答对 <strong>@_game.Correct</strong> / @StroopGame.TotalRounds 题 · 平均反应 <strong>@((int)_game.AverageReactionMs)</strong> ms · 最佳 <strong>@FormatBest</strong>
+                @if (_game.IsNewBest)
+                {
+                    <span class="record">刷新纪录！</span>
+                }
+            </GameOverlay>
+        }
+    </section>
+
+    <footer class="game-footer">
+        <p class="hint">选出墨水的颜色（不要读词义） · 点击下方色卡或按数字键 1~4 作答 · Esc 重新开始</p>
+        <div class="pad">
+            <button type="button" class="pad-key pad-restart" @onclick="StartGame">重新开始</button>
+        </div>
+    </footer>
+</main>
+
+@code {
+    private IReadOnlyList<StatItem> Stats => new StatItem[]
+    {
+        new StatItem("正确", _game.Correct),
+        new StatItem("错误", _game.Wrong),
+        new StatItem("进度", _game.Status == StroopStatus.Ready ? "—" : $"{Math.Min(_game.Round + 1, StroopGame.TotalRounds)}/{StroopGame.TotalRounds}")
+    };
+
+    private string FormatBest => _game.BestScore == 0 ? "—" : $"{_game.BestScore} 题";
+
+    private readonly StroopGame _game = new();
+
+    private ElementReference _canvasRef;
+    private IJSObjectReference? _module;
+    private DotNetObjectReference<StroopPage>? _selfReference;
+
+    private bool _initialized;
+
+    private int _hudCorrect = -1;
+    private int _hudWrong = -1;
+    private int _hudRound = -1;
+    private StroopStatus _hudStatus = (StroopStatus)(-1);
+
+    protected override async Task OnAfterRenderAsync(bool firstRender)
+    {
+        if (!firstRender || _initialized)
+        {
+            return;
+        }
+
+        _initialized = true;
+        _selfReference = DotNetObjectReference.Create(this);
+
+        try
+        {
+            _module = await JS.InvokeAsync<IJSObjectReference>("import", "./js/stroop.js");
+            int saved = await _module.InvokeAsync<int>("loadBest");
+            _game.SetBest(saved);
+            await _module.InvokeVoidAsync("init", _canvasRef, _selfReference);
+        }
+        catch (JSException)
+        {
+            // 渲染脚本加载失败时保持界面可用。
+        }
+
+        SyncHud();
+    }
+
+    [JSInvokable]
+    public object OnFrame(double timestamp)
+    {
+        SyncHud();
+
+        var options = new object[StroopGame.OptionsPerRound];
+        for (int i = 0; i < StroopGame.OptionsPerRound; i++)
+        {
+            StroopColor c = StroopGame.Colors[_game.Options[i]];
+            options[i] = new { name = c.Name, hex = c.Hex };
+        }
+
+        return new
+        {
+            status = _game.Status.ToString().ToLowerInvariant(),
+            word = StroopGame.Colors[_game.WordColor].Name,
+            ink = StroopGame.Colors[_game.InkColor].Hex,
+            options,
+            correct = _game.Correct,
+            wrong = _game.Wrong,
+            round = _game.Round,
+            total = StroopGame.TotalRounds,
+            avgMs = (int)Math.Round(_game.AverageReactionMs),
+            best = _game.BestScore,
+            time = timestamp
+        };
+    }
+
+    [JSInvokable]
+    public void OnCommand(string command)
+    {
+        if (command.StartsWith("answer:", StringComparison.Ordinal) && int.TryParse(command.AsSpan(7), out int index))
+        {
+            HandleAnswer(index);
+            StateHasChanged();
+            return;
+        }
+
+        switch (command)
+        {
+            case "start":
+            case "restart":
+                StartGame();
+                StateHasChanged();
+                break;
+        }
+    }
+
+    private void StartGame()
+    {
+        _game.Start();
+        PlaySound("start");
+        SyncHud();
+    }
+
+    private void HandleAnswer(int index)
+    {
+        if (_game.Status != StroopStatus.Playing)
+        {
+            return;
+        }
+
+        bool correct = _game.Answer(index);
+        PlaySound(correct ? "correct" : "wrong");
+
+        if (_game.Status == StroopStatus.Over)
+        {
+            _ = PersistBestAsync();
+        }
+
+        SyncHud();
+    }
+
+    private void SyncHud()
+    {
+        if (_hudCorrect == _game.Correct
+            && _hudWrong == _game.Wrong
+            && _hudRound == _game.Round
+            && _hudStatus == _game.Status)
+        {
+            return;
+        }
+
+        _hudCorrect = _game.Correct;
+        _hudWrong = _game.Wrong;
+        _hudRound = _game.Round;
+        _hudStatus = _game.Status;
+        StateHasChanged();
+    }
+
+    private void PlaySound(string kind)
+    {
+        IJSObjectReference? module = _module;
+        if (module is null)
+        {
+            return;
+        }
+
+        _ = InvokeSoundAsync(module, kind);
+    }
+
+    private static async Task InvokeSoundAsync(IJSObjectReference module, string kind)
+    {
+        try
+        {
+            await module.InvokeVoidAsync("playSound", kind);
+        }
+        catch (JSDisconnectedException)
+        {
+            // 页面已卸载，忽略。
+        }
+    }
+
+    private async Task PersistBestAsync()
+    {
+        IJSObjectReference? module = _module;
+        if (module is null)
+        {
+            return;
+        }
+
+        try
+        {
+            await module.InvokeVoidAsync("saveBest", _game.BestScore);
+        }
+        catch (JSDisconnectedException)
+        {
+            // 页面已卸载，忽略。
+        }
+    }
+
+    public async ValueTask DisposeAsync()
+    {
+        IJSObjectReference? module = _module;
+        _module = null;
+
+        if (module is not null)
+        {
+            try
+            {
+                await module.InvokeVoidAsync("dispose");
+                await module.DisposeAsync();
+            }
+            catch (JSDisconnectedException)
+            {
+                // 页面已卸载，忽略。
+            }
+        }
+
+        _selfReference?.Dispose();
+    }
+}

@@ -1,6 +1,6 @@
 # 霓虹游戏桌面 · C# 11 + WebAssembly
 
-四十九个**互相独立**的 Blazor WebAssembly 应用：一个仿手机桌面的启动器，加上四十八款各自可单独运行、单独部署的游戏。
+五十个**互相独立**的 Blazor WebAssembly 应用：一个仿手机桌面的启动器，加上四十九款各自可单独运行、单独部署的游戏。
 
 | 项目 | 开发端口 | 作用 |
 | --- | --- | --- |
@@ -53,21 +53,22 @@
 | `src/NetGame.Guess` | 5247 | 霓虹猜数字（自带规则引擎、渲染脚本、样式，区间收窄与最少次数） |
 | `src/NetGame.Math24` | 5248 | 霓虹24点（自带规则引擎、渲染脚本、样式，发牌保证可解与表达式判定） |
 | `src/NetGame.Schulte` | 5249 | 霓虹舒尔特方格（自带规则引擎、渲染脚本、样式，5×5 按序点击计时） |
+| `src/NetGame.Stroop` | 5250 | 霓虹Stroop色彩测试（自带规则引擎、渲染脚本、样式，色词干扰 20 题判反应） |
 | `src/NetGame.Shared` | — | 共享外壳：主题 CSS、顶部栏/浮层组件、存档与音效 JS 工具 |
 
-所有游戏规则都用 **C# 11** 编写并编译成 WebAssembly 在浏览器里跑，画面通过 Blazor JS 互操作绘制到 Canvas。四十八个引擎都不引用任何浏览器 API，可以脱离 WASM 在普通 .NET 里运行与测试。
+所有游戏规则都用 **C# 11** 编写并编译成 WebAssembly 在浏览器里跑，画面通过 Blazor JS 互操作绘制到 Canvas。四十九个引擎都不引用任何浏览器 API，可以脱离 WASM 在普通 .NET 里运行与测试。
 
 ## 解耦说明
 
 - **共享外壳，不共享规则**：`NetGame.Shared` 是 Razor 类库，只提供主题样式、`GameHeader`/`GameOverlay` 组件和公共 JS（编号存档、滑音音效）。它不包含任何游戏逻辑，游戏项目引用它只为了少写重复的壳。
-- **游戏之间互不引用**：四十八款游戏彼此没有 ProjectReference，各自拥有 `csproj`、`Program.cs`、`index.html`、`wwwroot`、`Game/` 与独立的渲染脚本，删掉任意一个不影响其余项目。
+- **游戏之间互不引用**：四十九款游戏彼此没有 ProjectReference，各自拥有 `csproj`、`Program.cs`、`index.html`、`wwwroot`、`Game/` 与独立的渲染脚本，删掉任意一个不影响其余项目。
 - **规则内聚**：每个游戏的引擎放在自己的 `Game/` 目录里，零浏览器依赖，可以脱离 WASM 在普通 .NET 里做断言测试。
 - **桌面数据驱动**：游戏清单集中在 `GameCatalog.cs`（名称、标签、端口、图标键），图标由 `AppIcon` 组件按 key 渲染；新增游戏只改清单一行并加一个图标分支。
 - **仍可独立发布**：共享库随项目一起编译，每个游戏依然能单独 `dotnet publish` 成静态站点。
 
 ## 快速开始
 
-四十九个终端分别启动（也可用 `.run/` 里的四十九个运行配置，JetBrains 系 IDE 会直接列出来）：
+五十个终端分别启动（也可用 `.run/` 里的五十个运行配置，JetBrains 系 IDE 会直接列出来）：
 
 ```powershell
 dotnet run --project src/NetGame.Desktop   # http://localhost:5200
@@ -119,6 +120,7 @@ dotnet run --project src/NetGame.Typing     # http://localhost:5246
 dotnet run --project src/NetGame.Guess      # http://localhost:5247
 dotnet run --project src/NetGame.Math24     # http://localhost:5248
 dotnet run --project src/NetGame.Schulte    # http://localhost:5249
+dotnet run --project src/NetGame.Stroop     # http://localhost:5250
 ```
 
 单独只想玩某一款时，直接开对应端口即可，不依赖桌面应用。
