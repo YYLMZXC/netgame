@@ -1,0 +1,270 @@
+@using NetGame.DiceDuel.Game
+@inject IJSRuntime JS
+@implements IAsyncDisposable
+
+<PageTitle>霓虹骰子比大小 · C# 11 + WebAssembly</PageTitle>
+
+<main class="game">
+    <GameHeader Title="霓虹骰子比大小" Stats="Stats" />
+
+    <section class="board">
+        <canvas class="board-canvas" @ref="_canvasRef"></canvas>
+
+        @if (_game.Status == DiceDuelGame.DdStatus.Ready && _game.Round == 0)
+        {
+            <GameOverlay Title="准备开局" IsOver="false" ButtonText="开始游戏" OnAction="StartGame">
+                两把骰子比点数和 · 大赢小输、平局退还 · 下注 5–50 · 挑战最高筹码
+            </GameOverlay>
+        }
+        else if (_game.Credits <= 0)
+        {
+            <GameOverlay Title="破产了" IsOver="true" ButtonText="重新开始" OnAction="StartGame">
+                坚持了 <strong>@_game.Round</strong> 回合 · 最高筹码 <strong>@_game.Best</strong>
+                @if (_game.IsNewBest)
+                {
+                    <span class="record">刷新纪录！</span>
+                }
+            </GameOverlay>
+        }
+
+        @if (_game.Round > 0 && _game.Status == DiceDuelGame.DdStatus.Resolved && _game.Credits > 0)
+        {
+            <div class="result @(_game.Outcome.ToString().ToLowerInvariant())">
+                @if (_game.Outcome == DiceDuelGame.DdOutcome.Win)
+                {
+                    <span>你赢了 +@_game.Bet</span>
+                }
+                else if (_game.Outcome == DiceDuelGame.DdOutcome.Lose)
+                {
+                    <span>你输了 -@_game.Bet</span>
+                }
+                else
+                {
+                    <span>平局，退还下注</span>
+                }
+            </div>
+        }
+    </section>
+
+    <footer class="game-footer">
+        <p class="hint">空格掷骰 · 调整下注后掷骰 · 点数和大者胜 · Esc 重开</p>
+        <div class="pad">
+            <div class="bet-row">
+                <button type="button" class="pad-key" disabled="@(!CanAdjustBet)" @onclick="() => ChangeBet(-5)">−5</button>
+                <span class="bet-value">下注 @_game.Bet</span>
+                <button type="button" class="pad-key" disabled="@(!CanAdjustBet)" @onclick="() => ChangeBet(5)">+5</button>
+            </div>
+            <button type="button" class="pad-key pad-roll" disabled="@(!_game.CanRoll)" @onclick="Roll">掷骰 (ROLL)</button>
+            <button type="button" class="pad-key pad-restart" @onclick="StartGame">重新开始</button>
+        </div>
+    </footer>
+</main>
+
+@code {
+    private IReadOnlyList<StatItem> Stats => new StatItem[]
+    {
+        new StatItem("筹码", _game.Credits),
+        new StatItem("下注", _game.Bet),
+        new StatItem("回合", _game.Round),
+        new StatItem("最佳", _game.Best)
+    };
+
+    private bool CanAdjustBet => _game.Status == DiceDuelGame.DdStatus.Resolved && _game.Credits > 0
+                                 || _game.Round == 0;
+
+    private readonly DiceDuelGame _game = new();
+
+    private ElementReference _canvasRef;
+    private IJSObjectReference? _module;
+    private DotNetObjectReference<DiceDuelPage>? _selfReference;
+
+    private bool _initialized;
+    private int _lastPersistedBest;
+
+    private int _hudCredits = -1;
+    private int _hudRound = -1;
+    private DiceDuelGame.DdStatus _hudStatus = DiceDuelGame.DdStatus.Ready;
+
+    protected override async Task OnAfterRenderAsync(bool firstRender)
+    {
+        if (!firstRender || _initialized)
+        {
+            return;
+        }
+
+        _initialized = true;
+        _selfReference = DotNetObjectReference.Create(this);
+
+        try
+        {
+            _module = await JS.InvokeAsync<IJSObjectReference>("import", "./js/diceduel.js");
+            int saved = await _module.InvokeAsync<int>("loadBest");
+            if (saved > 0)
+            {
+                _game.SetBest(saved);
+            }
+            _lastPersistedBest = _game.Best;
+            await _module.InvokeVoidAsync("init", _canvasRef, _selfReference);
+        }
+        catch (JSException)
+        {
+            // 渲染脚本加载失败时保持界面可用。
+        }
+    }
+
+    [JSInvokable]
+    public object OnFrame(double timestamp)
+    {
+        SyncHud();
+        PersistBestIfIncreased();
+
+        return new
+        {
+            status = _game.Status.ToString(),
+            credits = _game.Credits,
+            bet = _game.Bet,
+            round = _game.Round,
+            best = _game.Best,
+            isNewBest = _game.IsNewBest,
+            playerDie1 = _game.PlayerDie1,
+            playerDie2 = _game.PlayerDie2,
+            dealerDie1 = _game.DealerDie1,
+            dealerDie2 = _game.DealerDie2,
+            playerSum = _game.PlayerSum,
+            dealerSum = _game.DealerSum,
+            outcome = _game.Outcome.ToString(),
+            canRoll = _game.CanRoll
+        };
+    }
+
+    [JSInvokable]
+    public void OnCommand(string command)
+    {
+        switch (command)
+        {
+            case "roll":
+                Roll();
+                break;
+            case "start":
+            case "restart":
+                StartGame();
+                break;
+        }
+
+        StateHasChanged();
+    }
+
+    private void Roll()
+    {
+        if (!_game.CanRoll)
+        {
+            return;
+        }
+
+        _game.Roll();
+        PlaySound("roll");
+        SyncHud();
+    }
+
+    private void ChangeBet(int delta)
+    {
+        int target = _game.Bet + delta;
+        if (_game.SetBet(target))
+        {
+            SyncHud();
+        }
+    }
+
+    private void StartGame()
+    {
+        _game.Start();
+        PlaySound("start");
+        SyncHud();
+    }
+
+    private void PersistBestIfIncreased()
+    {
+        if (_game.Best <= _lastPersistedBest)
+        {
+            return;
+        }
+
+        _lastPersistedBest = _game.Best;
+        _ = PersistBestAsync();
+    }
+
+    private void SyncHud()
+    {
+        if (_hudCredits == _game.Credits && _hudRound == _game.Round && _hudStatus == _game.Status)
+        {
+            return;
+        }
+
+        _hudCredits = _game.Credits;
+        _hudRound = _game.Round;
+        _hudStatus = _game.Status;
+        StateHasChanged();
+    }
+
+    private void PlaySound(string kind)
+    {
+        IJSObjectReference? module = _module;
+        if (module is null)
+        {
+            return;
+        }
+
+        _ = InvokeSoundAsync(module, kind);
+    }
+
+    private static async Task InvokeSoundAsync(IJSObjectReference module, string kind)
+    {
+        try
+        {
+            await module.InvokeVoidAsync("playSound", kind);
+        }
+        catch (JSDisconnectedException)
+        {
+            // 页面已卸载，忽略。
+        }
+    }
+
+    private async Task PersistBestAsync()
+    {
+        IJSObjectReference? module = _module;
+        if (module is null)
+        {
+            return;
+        }
+
+        try
+        {
+            await module.InvokeVoidAsync("saveBest", _game.Best);
+        }
+        catch (JSDisconnectedException)
+        {
+            // 页面已卸载，忽略。
+        }
+    }
+
+    public async ValueTask DisposeAsync()
+    {
+        IJSObjectReference? module = _module;
+        _module = null;
+
+        if (module is not null)
+        {
+            try
+            {
+                await module.InvokeVoidAsync("dispose");
+                await module.DisposeAsync();
+            }
+            catch (JSDisconnectedException)
+            {
+                // 页面已卸载，忽略。
+            }
+        }
+
+        _selfReference?.Dispose();
+    }
+}
