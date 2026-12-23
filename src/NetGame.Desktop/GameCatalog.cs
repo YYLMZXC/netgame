@@ -41,5 +41,6 @@ public static class GameCatalog
         new("霓虹点灯", "Lights Out", 5229, "lights"),
         new("霓虹数织", "Nonogram", 5230, "nonogram"),
         new("霓虹纸牌接龙", "Klondike", 5231, "solitaire"),
+        new("霓虹堆叠塔", "Stack", 5232, "stack"),
     };
 }

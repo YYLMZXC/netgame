@@ -1,0 +1,262 @@
+@using NetGame.Stack.Game
+@inject IJSRuntime JS
+@implements IAsyncDisposable
+
+<PageTitle>霓虹堆叠塔 · C# 11 + WebAssembly</PageTitle>
+
+<main class="game">
+    <GameHeader Title="霓虹堆叠塔" Stats="Stats" />
+
+    <section class="board">
+        <canvas class="board-canvas" @ref="_canvasRef"></canvas>
+
+        @if (_game.Status == StackStatus.Ready)
+        {
+            <GameOverlay Title="霓虹堆叠塔" ButtonText="开始堆叠" OnAction="StartGame">
+            方块左右来回滑动，点一下让它落下 · 没对齐的部分会被裁掉，塔越叠越窄 · 严丝合缝会触发完美叠合、完全保留宽度并累计连击，速度随高度加快
+            </GameOverlay>
+        }
+        else if (_game.Status == StackStatus.Over)
+        {
+            <GameOverlay Title="塔倒了" IsOver="true" ButtonText="再来一次" OnAction="StartGame">
+            高度 <strong>@_game.Score</strong> 层 · 完美 <strong>@_game.Perfects</strong> 次 · 最佳 <strong>@_game.Best</strong> 层
+                @if (_isNewRecord)
+                {
+                    <span class="record">刷新纪录！</span>
+                }
+            </GameOverlay>
+        }
+    </section>
+
+    <footer class="game-footer">
+        <p class="hint">点画面或按空格放下方块 · 越准越宽 · R 重开</p>
+        <div class="pad">
+            <button type="button" class="pad-key pad-drop" @onclick="Drop">放下</button>
+            <button type="button" class="pad-key pad-restart" @onclick="StartGame">重新开始</button>
+        </div>
+    </footer>
+</main>
+
+@code {
+    private IReadOnlyList<StatItem> Stats => new StatItem[]
+    {
+        new StatItem("高度", _game.Score),
+        new StatItem("最佳", _game.Best),
+        new StatItem("连击", _game.Combo)
+    };
+
+    private readonly StackGame _game = new();
+
+    private ElementReference _canvasRef;
+    private IJSObjectReference? _module;
+    private DotNetObjectReference<StackPage>? _selfReference;
+
+    private bool _isNewRecord;
+    private bool _initialized;
+    private double _lastTimestamp;
+
+    private int _hudScore = -1;
+    private int _hudCombo = -1;
+    private int _hudBest = -1;
+    private StackStatus _hudStatus = (StackStatus)(-1);
+
+    protected override async Task OnAfterRenderAsync(bool firstRender)
+    {
+        if (!firstRender || _initialized)
+        {
+            return;
+        }
+
+        _initialized = true;
+        _selfReference = DotNetObjectReference.Create(this);
+
+        try
+        {
+            _module = await JS.InvokeAsync<IJSObjectReference>("import", "./js/stack.js");
+
+            int best = await _module.InvokeAsync<int>("loadBest");
+            _game.SetBest(best);
+
+            await _module.InvokeVoidAsync("init", _canvasRef, _selfReference);
+        }
+        catch (JSException)
+        {
+            // 渲染脚本加载失败时保持界面可用。
+        }
+
+        SyncHud();
+    }
+
+    [JSInvokable]
+    public object OnFrame(double timestamp)
+    {
+        if (_lastTimestamp > 0 && timestamp > _lastTimestamp)
+        {
+            _game.Update((timestamp - _lastTimestamp) / 1000.0);
+        }
+
+        _lastTimestamp = timestamp;
+        SyncHud();
+        return BuildFrame(timestamp);
+    }
+
+    [JSInvokable]
+    public void OnCommand(string command)
+    {
+        switch (command)
+        {
+            case "start":
+            case "restart":
+                StartGame();
+                StateHasChanged();
+                break;
+            case "drop":
+                Drop();
+                break;
+        }
+    }
+
+    private void StartGame()
+    {
+        _game.Start();
+        _isNewRecord = false;
+        PlaySound("start");
+        SyncHud();
+    }
+
+    private void Drop()
+    {
+        if (_game.Status == StackStatus.Ready)
+        {
+            StartGame();
+            return;
+        }
+
+        if (_game.Status != StackStatus.Running)
+        {
+            return;
+        }
+
+        DropOutcome outcome = _game.Drop();
+        switch (outcome)
+        {
+            case DropOutcome.Perfect:
+                PlaySound("perfect");
+                break;
+            case DropOutcome.Placed:
+                PlaySound("place");
+                break;
+            case DropOutcome.Failed:
+                PlaySound("fail");
+                _isNewRecord = _game.IsNewRecord;
+                _ = PersistBestAsync();
+                break;
+            default:
+                return;
+        }
+
+        SyncHud();
+    }
+
+    private object BuildFrame(double timestamp)
+    {
+        var blocks = new List<object>(_game.Blocks.Count);
+        foreach (StackBlock block in _game.Blocks)
+        {
+            blocks.Add(new { x = block.X, w = block.Width });
+        }
+
+        return new
+        {
+            status = _game.Status.ToString().ToLowerInvariant(),
+            score = _game.Score,
+            best = _game.Best,
+            combo = _game.Combo,
+            perfects = _game.Perfects,
+            flash = _game.PerfectFlash,
+            moving = new { x = _game.MoveX, w = _game.MoveWidth },
+            blocks,
+            time = timestamp
+        };
+    }
+
+    private void SyncHud()
+    {
+        if (_hudScore == _game.Score
+            && _hudCombo == _game.Combo
+            && _hudBest == _game.Best
+            && _hudStatus == _game.Status)
+        {
+            return;
+        }
+
+        _hudScore = _game.Score;
+        _hudCombo = _game.Combo;
+        _hudBest = _game.Best;
+        _hudStatus = _game.Status;
+
+        StateHasChanged();
+    }
+
+    private void PlaySound(string kind)
+    {
+        IJSObjectReference? module = _module;
+        if (module is null)
+        {
+            return;
+        }
+
+        _ = InvokeSoundAsync(module, kind);
+    }
+
+    private static async Task InvokeSoundAsync(IJSObjectReference module, string kind)
+    {
+        try
+        {
+            await module.InvokeVoidAsync("playSound", kind);
+        }
+        catch (JSDisconnectedException)
+        {
+            // 页面已卸载，忽略。
+        }
+    }
+
+    private async Task PersistBestAsync()
+    {
+        IJSObjectReference? module = _module;
+        if (module is null)
+        {
+            return;
+        }
+
+        try
+        {
+            await module.InvokeVoidAsync("saveBest", _game.Best);
+        }
+        catch (JSDisconnectedException)
+        {
+            // 页面已卸载，忽略。
+        }
+    }
+
+    public async ValueTask DisposeAsync()
+    {
+        IJSObjectReference? module = _module;
+        _module = null;
+
+        if (module is not null)
+        {
+            try
+            {
+                await module.InvokeVoidAsync("dispose");
+                await module.DisposeAsync();
+            }
+            catch (JSDisconnectedException)
+            {
+                // 页面已卸载，忽略。
+            }
+        }
+
+        _selfReference?.Dispose();
+    }
+}
