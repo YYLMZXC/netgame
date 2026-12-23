@@ -37,5 +37,6 @@ public static class GameCatalog
         new("霓虹五子棋", "Gomoku", 5225, "gomoku"),
         new("霓虹数独", "Sudoku", 5226, "sudoku"),
         new("霓虹孔明棋", "Peg Solitaire", 5227, "peg"),
+        new("霓虹跳棋", "Checkers", 5228, "checkers"),
     };
 }
