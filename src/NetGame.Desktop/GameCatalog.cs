@@ -85,5 +85,8 @@ public static class GameCatalog
         new("霓虹迷你高尔夫", "Mini Golf", 5273, "minigolf"),
         new("霓虹节拍", "Neon Beat", 5274, "neonbeat"),
         new("霓虹激光", "Laser Maze", 5275, "lasermaze"),
+        new("霓虹视频扑克", "Video Poker", 5276, "videopoker"),
+        new("霓虹小行星", "Asteroids", 5277, "asteroids"),
+        new("霓虹点格棋", "Dots & Boxes", 5278, "dotsboxes"),
     };
 }

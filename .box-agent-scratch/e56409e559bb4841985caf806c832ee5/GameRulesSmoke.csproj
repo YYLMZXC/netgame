@@ -6,8 +6,8 @@
     <Nullable>enable</Nullable>
   </PropertyGroup>
   <ItemGroup>
-    <Compile Include="../../src/NetGame.MiniGolf/Game/MiniGolfGame.cs" Link="MiniGolfGame.cs" />
-    <Compile Include="../../src/NetGame.NeonBeat/Game/NeonBeatGame.cs" Link="NeonBeatGame.cs" />
-    <Compile Include="../../src/NetGame.LaserMaze/Game/LaserMazeGame.cs" Link="LaserMazeGame.cs" />
+    <Compile Include="../../src/NetGame.VideoPoker/Game/VideoPokerGame.cs" Link="VideoPokerGame.cs" />
+    <Compile Include="../../src/NetGame.Asteroids/Game/AsteroidsGame.cs" Link="AsteroidsGame.cs" />
+    <Compile Include="../../src/NetGame.DotsBoxes/Game/DotsBoxesGame.cs" Link="DotsBoxesGame.cs" />
   </ItemGroup>
 </Project>

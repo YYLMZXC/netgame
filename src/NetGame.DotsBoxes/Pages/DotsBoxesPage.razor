@@ -1,0 +1,332 @@
+@using System.Globalization
+@using NetGame.DotsBoxes.Game
+@inject IJSRuntime JS
+@implements IAsyncDisposable
+
+<PageTitle>霓虹点格棋 · C# 11 + WebAssembly</PageTitle>
+
+<main class="game">
+    <GameHeader Title="霓虹点格棋" Stats="Stats" />
+
+    <section class="board">
+        <canvas class="board-canvas" @ref="_canvasRef"></canvas>
+
+        @if (_game.Status == DotsStatus.Ready)
+        {
+            <GameOverlay Title="霓虹点格棋" ButtonText="开始对局" OnAction="StartGame">
+                轮流在相邻两点之间画线 · 围成一个方格得 1 分并继续走 · 5×5 点阵共 16 格 · 得分高者胜
+            </GameOverlay>
+        }
+        else if (_game.Status == DotsStatus.Over)
+        {
+            <GameOverlay Title="@ResultTitle" IsOver="true" ButtonText="再来一局" OnAction="StartGame">
+                你 <strong>@_game.PlayerScore</strong> : <strong>@_game.ComputerScore</strong> 电脑 · 连胜 <strong>@_game.Wins</strong> · 最佳 <strong>@FormatBest</strong>
+                @if (_game.IsNewBest)
+                {
+                    <span class="record">刷新纪录！</span>
+                }
+            </GameOverlay>
+        }
+    </section>
+
+    <footer class="game-footer">
+        <p class="hint">点击两点之间画线 · 围成方格可继续走 · 电脑会优先围格并避开送分 · R / Esc 重开</p>
+        <div class="pad">
+            <button type="button" class="pad-key pad-restart" @onclick="StartGame">重新开始</button>
+        </div>
+    </footer>
+</main>
+
+@code {
+    private IReadOnlyList<StatItem> Stats => new StatItem[]
+    {
+        new StatItem("你", _game.PlayerScore),
+        new StatItem("电脑", _game.ComputerScore),
+        new StatItem("回合", TurnText),
+        new StatItem("连胜", _game.Wins),
+        new StatItem("最佳", FormatBest)
+    };
+
+    private string TurnText => _game.Status switch
+    {
+        DotsStatus.Ready => "—",
+        DotsStatus.Playing => _game.Turn == 0 ? "你" : "电脑",
+        _ => "结束"
+    };
+
+    private string ResultTitle => _game.PlayerScore > _game.ComputerScore
+        ? "你赢了！"
+        : _game.PlayerScore == _game.ComputerScore ? "平局" : "电脑获胜";
+
+    private string FormatBest => _game.BestWins == 0 ? "—" : $"{_game.BestWins} 连胜";
+
+    private readonly DotsBoxesGame _game = new();
+
+    private ElementReference _canvasRef;
+    private IJSObjectReference? _module;
+    private DotNetObjectReference<DotsBoxesPage>? _selfReference;
+
+    private bool _initialized;
+    private int _lastPersistedBest;
+    private int _computerGeneration;
+
+    private int _hudPlayer = -1;
+    private int _hudComputer = -1;
+    private int _hudTurn = -1;
+    private int _hudWins = -1;
+    private int _hudBest = -1;
+    private DotsStatus _hudStatus = (DotsStatus)(-1);
+
+    protected override async Task OnAfterRenderAsync(bool firstRender)
+    {
+        if (!firstRender || _initialized)
+        {
+            return;
+        }
+
+        _initialized = true;
+        _selfReference = DotNetObjectReference.Create(this);
+
+        try
+        {
+            _module = await JS.InvokeAsync<IJSObjectReference>("import", "./js/dotsboxes.js");
+            int saved = await _module.InvokeAsync<int>("loadBest");
+            _game.SetBest(saved);
+            _lastPersistedBest = saved;
+            await _module.InvokeVoidAsync("init", _canvasRef, _selfReference);
+        }
+        catch (JSException)
+        {
+            // 渲染脚本加载失败时保持界面可用。
+        }
+
+        SyncHud();
+    }
+
+    [JSInvokable]
+    public object OnFrame(double timestamp)
+    {
+        SyncHud();
+        return BuildFrame(timestamp);
+    }
+
+    [JSInvokable]
+    public void OnCommand(string command)
+    {
+        if (command.StartsWith("edge:", StringComparison.Ordinal))
+        {
+            if (int.TryParse(command.Substring(5), NumberStyles.Integer, CultureInfo.InvariantCulture, out int edgeId))
+            {
+                ClaimPlayerEdge(edgeId);
+            }
+
+            return;
+        }
+
+        switch (command)
+        {
+            case "start":
+            case "restart":
+                StartGame();
+                StateHasChanged();
+                break;
+        }
+    }
+
+    private void ClaimPlayerEdge(int edgeId)
+    {
+        int? boxes = _game.ClaimEdge(edgeId);
+        if (!boxes.HasValue)
+        {
+            return;
+        }
+
+        PlaySound(boxes.Value > 0 ? "score" : "place");
+        SyncHud();
+        StateHasChanged();
+
+        if (_game.Status == DotsStatus.Over)
+        {
+            FinishRound();
+            return;
+        }
+
+        if (_game.Turn == 1)
+        {
+            StartComputerLoop();
+        }
+    }
+
+    private void StartGame()
+    {
+        _computerGeneration++;
+        _game.Start();
+        PlaySound("start");
+        SyncHud();
+    }
+
+    private void StartComputerLoop()
+    {
+        int generation = ++_computerGeneration;
+        _ = RunComputerAsync(generation);
+    }
+
+    private async Task RunComputerAsync(int generation)
+    {
+        try
+        {
+            while (_computerGeneration == generation
+                && _game.Status == DotsStatus.Playing
+                && _game.Turn == 1)
+            {
+                await Task.Delay(420);
+                if (_computerGeneration != generation || _game.Turn != 1 || _game.Status != DotsStatus.Playing)
+                {
+                    return;
+                }
+
+                DotsMove? move = _game.ComputerMove();
+                if (move is null)
+                {
+                    return;
+                }
+
+                PlaySound(move.Value.Boxes > 0 ? "score" : "place");
+                SyncHud();
+                await InvokeAsync(StateHasChanged);
+            }
+
+            if (_computerGeneration == generation && _game.Status == DotsStatus.Over)
+            {
+                FinishRound();
+                SyncHud();
+                await InvokeAsync(StateHasChanged);
+            }
+        }
+        catch (Exception)
+        {
+            // 组件销毁或刷新期间忽略。
+        }
+    }
+
+    private void FinishRound()
+    {
+        PlaySound(_game.PlayerScore > _game.ComputerScore
+            ? "win"
+            : _game.PlayerScore == _game.ComputerScore ? "tie" : "lose");
+        PersistBestIfIncreased();
+    }
+
+    private object BuildFrame(double timestamp)
+    {
+        return new
+        {
+            status = _game.Status.ToString().ToLowerInvariant(),
+            turn = _game.Turn,
+            playerScore = _game.PlayerScore,
+            computerScore = _game.ComputerScore,
+            wins = _game.Wins,
+            bestWins = _game.BestWins,
+            isNewBest = _game.IsNewBest,
+            boxesLeft = _game.BoxesLeft,
+            edges = new List<int>(_game.Edges),
+            boxes = new List<int>(_game.Boxes),
+            frameTime = timestamp
+        };
+    }
+
+    private void PersistBestIfIncreased()
+    {
+        if (_game.BestWins <= _lastPersistedBest)
+        {
+            return;
+        }
+
+        _lastPersistedBest = _game.BestWins;
+        _ = PersistBestAsync();
+    }
+
+    private void SyncHud()
+    {
+        if (_hudPlayer == _game.PlayerScore
+            && _hudComputer == _game.ComputerScore
+            && _hudTurn == _game.Turn
+            && _hudWins == _game.Wins
+            && _hudBest == _game.BestWins
+            && _hudStatus == _game.Status)
+        {
+            return;
+        }
+
+        _hudPlayer = _game.PlayerScore;
+        _hudComputer = _game.ComputerScore;
+        _hudTurn = _game.Turn;
+        _hudWins = _game.Wins;
+        _hudBest = _game.BestWins;
+        _hudStatus = _game.Status;
+        StateHasChanged();
+    }
+
+    private void PlaySound(string kind)
+    {
+        IJSObjectReference? module = _module;
+        if (module is null)
+        {
+            return;
+        }
+
+        _ = InvokeSoundAsync(module, kind);
+    }
+
+    private static async Task InvokeSoundAsync(IJSObjectReference module, string kind)
+    {
+        try
+        {
+            await module.InvokeVoidAsync("playSound", kind);
+        }
+        catch (JSDisconnectedException)
+        {
+            // 页面已卸载，忽略。
+        }
+    }
+
+    private async Task PersistBestAsync()
+    {
+        IJSObjectReference? module = _module;
+        if (module is null)
+        {
+            return;
+        }
+
+        try
+        {
+            await module.InvokeVoidAsync("saveBest", _game.BestWins);
+        }
+        catch (JSDisconnectedException)
+        {
+            // 页面已卸载，忽略。
+        }
+    }
+
+    public async ValueTask DisposeAsync()
+    {
+        _computerGeneration++;
+        IJSObjectReference? module = _module;
+        _module = null;
+
+        if (module is not null)
+        {
+            try
+            {
+                await module.InvokeVoidAsync("dispose");
+                await module.DisposeAsync();
+            }
+            catch (JSDisconnectedException)
+            {
+                // 页面已卸载，忽略。
+            }
+        }
+
+        _selfReference?.Dispose();
+    }
+}

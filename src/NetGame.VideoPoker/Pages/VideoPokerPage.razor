@@ -1,0 +1,141 @@
+@using NetGame.VideoPoker.Game
+
+<PageTitle>霓虹视频扑克 · C# 11 + WebAssembly</PageTitle>
+
+<main class="game">
+    <GameHeader Title="霓虹视频扑克" Stats="Stats" />
+
+    <section class="board" aria-label="视频扑克牌桌">
+        <div class="table-head">
+            <span class="table-label">JACKS OR BETTER · 每手 @VideoPokerGame.Bet 筹码</span>
+            <span class="table-status">@StatusText</span>
+        </div>
+
+        <div class="cards">
+            @for (int i = 0; i < VideoPokerGame.HandSize; i++)
+            {
+                int index = i;
+                PokerCard card = _game.Hand[i];
+                <button type="button"
+                        class="card @(card.IsRed ? "red" : "black") @(_game.IsHeld(i) ? "held" : "")"
+                        disabled="@(_game.Status != VideoPokerStatus.Holding)"
+                        aria-label="@($"{card.RankLabel}{card.SuitSymbol}，{(_game.IsHeld(i) ? "已保留" : "未保留")}")"
+                        @onclick="() => ToggleHold(index)">
+                    <span class="card-rank">@card.RankLabel</span>
+                    <span class="card-suit">@card.SuitSymbol</span>
+                    <span class="card-hold">@(_game.IsHeld(i) ? "保留" : "")</span>
+                </button>
+            }
+        </div>
+
+        <p class="result-line" aria-live="polite">
+            @if (_game.Status == VideoPokerStatus.Holding)
+            {
+                <span>点击卡片选择保留，然后摸牌</span>
+            }
+            else if (_game.Status == VideoPokerStatus.Result)
+            {
+                <span class="hand-name">@_game.LastHandName</span>
+                <span class="payout">@(_game.LastPayout > 0 ? $"赢得 {_game.LastPayout} 筹码" : "未中奖")</span>
+                @if (_game.IsNewBest)
+                {
+                    <span class="record">刷新纪录！</span>
+                }
+            }
+            else if (_game.Status == VideoPokerStatus.Over)
+            {
+                <span>筹码不足，本手：@_game.LastHandName · 赢得 @_game.LastPayout 筹码</span>
+            }
+            else
+            {
+                <span>初始 @VideoPokerGame.StartCredits 筹码 · 每手 @VideoPokerGame.Bet 筹码 · 一对 J 以上即中奖</span>
+            }
+        </p>
+
+        <div class="paytable" aria-label="赔付表">
+            @foreach (PayRow row in PayRows)
+            {
+                <div class="pay-item @(row.Hand == _game.LastHand && _game.Status == VideoPokerStatus.Result ? "active" : "")">
+                    <span class="pay-name">@VideoPokerGame.GetHandName(row.Hand)</span>
+                    <span class="pay-mult">@row.Multiplier×</span>
+                </div>
+            }
+        </div>
+
+        @if (_game.Status == VideoPokerStatus.Ready)
+        {
+            <GameOverlay Title="霓虹视频扑克" ButtonText="开始游戏" OnAction="StartGame">
+                初始 @VideoPokerGame.StartCredits 筹码 · 每手 @VideoPokerGame.Bet 筹码 · 发五张牌，可保留任意张再摸牌 · 一对 J 以上即中奖
+            </GameOverlay>
+        }
+        else if (_game.Status == VideoPokerStatus.Over)
+        {
+            <GameOverlay Title="筹码用完了" IsOver="true" ButtonText="再来一次" OnAction="StartGame">
+                本手 @_game.LastHandName · 赢得 @_game.LastPayout 筹码 · 最佳 <strong>@_game.BestCredits</strong>
+                @if (_game.IsNewBest)
+                {
+                    <span class="record">刷新纪录！</span>
+                }
+            </GameOverlay>
+        }
+    </section>
+
+    <footer class="game-footer">
+        <p class="hint">点击卡片保留或取消保留 · 摸牌后自动结算 · 皇家同花顺 250× · 每手 10 筹码</p>
+        <div class="pad">
+            @if (_game.Status == VideoPokerStatus.Holding)
+            {
+                <button type="button" class="pad-key pad-primary" @onclick="Draw">摸牌</button>
+            }
+            else if (_game.Status == VideoPokerStatus.Result)
+            {
+                <button type="button" class="pad-key pad-primary" @onclick="NextHand">下一手</button>
+            }
+            <button type="button" class="pad-key pad-restart" @onclick="StartGame">重新开始</button>
+        </div>
+    </footer>
+</main>
+
+@code {
+    private sealed record PayRow(PokerHand Hand, int Multiplier);
+
+    private static readonly PayRow[] PayRows =
+    {
+        new(PokerHand.RoyalFlush, 250),
+        new(PokerHand.StraightFlush, 50),
+        new(PokerHand.FourOfAKind, 25),
+        new(PokerHand.FullHouse, 9),
+        new(PokerHand.Flush, 6),
+        new(PokerHand.Straight, 4),
+        new(PokerHand.ThreeOfAKind, 3),
+        new(PokerHand.TwoPair, 2),
+        new(PokerHand.JacksOrBetter, 1)
+    };
+
+    private readonly VideoPokerGame _game = new();
+
+    private IReadOnlyList<StatItem> Stats => new StatItem[]
+    {
+        new StatItem("筹码", _game.Credits),
+        new StatItem("最佳", _game.BestCredits),
+        new StatItem("手数", _game.HandsPlayed),
+        new StatItem("保留", _game.HeldCount)
+    };
+
+    private string StatusText => _game.Status switch
+    {
+        VideoPokerStatus.Ready => "准备开始",
+        VideoPokerStatus.Holding => _game.HeldCount > 0 ? $"已保留 {_game.HeldCount} 张" : "请选择保留",
+        VideoPokerStatus.Result => _game.LastHandName,
+        VideoPokerStatus.Over => "筹码不足",
+        _ => string.Empty
+    };
+
+    private void StartGame() => _game.Start();
+
+    private void ToggleHold(int index) => _game.ToggleHold(index);
+
+    private void Draw() => _game.Draw();
+
+    private void NextHand() => _game.NextHand();
+}

@@ -1,0 +1,307 @@
+@using NetGame.Asteroids.Game
+@inject IJSRuntime JS
+@implements IAsyncDisposable
+
+<PageTitle>霓虹小行星 · C# 11 + WebAssembly</PageTitle>
+
+<main class="game">
+    <GameHeader Title="霓虹小行星" Stats="Stats" />
+
+    <section class="board">
+        <canvas class="board-canvas" @ref="_canvasRef"></canvas>
+
+        @if (_game.Status == AsteroidsStatus.Ready)
+        {
+            <GameOverlay Title="霓虹小行星" ButtonText="开始飞行" OnAction="StartGame">
+                ← → / A D 旋转 · ↑ / W 推进 · 空格 / J 开火 · 大中小三档小行星 20 / 50 / 100 分 · 三条命
+            </GameOverlay>
+        }
+        else if (_game.Status == AsteroidsStatus.Paused)
+        {
+            <GameOverlay Title="已暂停" ButtonText="继续游戏" OnAction="ResumeGame">
+                按 P 或 Esc 继续 · R 重新开始
+            </GameOverlay>
+        }
+        else if (_game.Status == AsteroidsStatus.Over)
+        {
+            <GameOverlay Title="飞船坠毁" IsOver="true" ButtonText="再来一局" OnAction="StartGame">
+                得分 <strong>@_game.Score</strong> · 最高波次 <strong>@_game.Level</strong> · 最佳 <strong>@FormatBest</strong>
+                @if (_game.IsNewBest)
+                {
+                    <span class="record">刷新纪录！</span>
+                }
+            </GameOverlay>
+        }
+    </section>
+
+    <footer class="game-footer">
+        <p class="hint">← → / A D 旋转 · ↑ / W 推进 · 空格 / J 开火 · P / Esc 暂停 · R 重开</p>
+        <div class="pad">
+            <button type="button" class="pad-key pad-hold" @onpointerdown="() => _game.SetLeft(true)" @onpointerup="() => _game.SetLeft(false)" @onpointerleave="() => _game.SetLeft(false)" @onpointercancel="() => _game.SetLeft(false)">◀ 左转</button>
+            <button type="button" class="pad-key pad-hold" @onpointerdown="() => _game.SetThrust(true)" @onpointerup="() => _game.SetThrust(false)" @onpointerleave="() => _game.SetThrust(false)" @onpointercancel="() => _game.SetThrust(false)">推进</button>
+            <button type="button" class="pad-key pad-hold" @onpointerdown="() => _game.SetRight(true)" @onpointerup="() => _game.SetRight(false)" @onpointerleave="() => _game.SetRight(false)" @onpointercancel="() => _game.SetRight(false)">右转 ▶</button>
+            <button type="button" class="pad-key pad-fire" @onclick="Shoot">开火</button>
+            <button type="button" class="pad-key pad-restart" @onclick="StartGame">重新开始</button>
+        </div>
+    </footer>
+</main>
+
+@code {
+    private IReadOnlyList<StatItem> Stats => new StatItem[]
+    {
+        new StatItem("分数", _game.Score),
+        new StatItem("生命", _game.Lives),
+        new StatItem("波次", _game.Level),
+        new StatItem("最佳", FormatBest)
+    };
+
+    private string FormatBest => _game.Best == 0 ? "—" : $"{_game.Best}";
+
+    private readonly AsteroidsGame _game = new();
+
+    private ElementReference _canvasRef;
+    private IJSObjectReference? _module;
+    private DotNetObjectReference<AsteroidsPage>? _selfReference;
+
+    private bool _initialized;
+    private double _lastTimestamp = -1;
+    private int _lastPersistedBest;
+
+    private int _hudScore = -1;
+    private int _hudLives = -1;
+    private int _hudLevel = -1;
+    private int _hudBest = -1;
+    private AsteroidsStatus _hudStatus = (AsteroidsStatus)(-1);
+
+    protected override async Task OnAfterRenderAsync(bool firstRender)
+    {
+        if (!firstRender || _initialized)
+        {
+            return;
+        }
+
+        _initialized = true;
+        _selfReference = DotNetObjectReference.Create(this);
+
+        try
+        {
+            _module = await JS.InvokeAsync<IJSObjectReference>("import", "./js/asteroids.js");
+            int saved = await _module.InvokeAsync<int>("loadBest");
+            _game.SetBest(saved);
+            _lastPersistedBest = saved;
+            await _module.InvokeVoidAsync("init", _canvasRef, _selfReference);
+        }
+        catch (JSException)
+        {
+            // 渲染脚本加载失败时保持界面可用。
+        }
+
+        SyncHud();
+    }
+
+    [JSInvokable]
+    public object OnFrame(double timestamp)
+    {
+        if (_lastTimestamp > 0)
+        {
+            float dt = (float)Math.Clamp((timestamp - _lastTimestamp) / 1000.0, 0, 0.05);
+            _game.Update(dt);
+        }
+
+        _lastTimestamp = timestamp;
+        SyncHud();
+        PersistBestIfIncreased();
+        return BuildFrame(timestamp);
+    }
+
+    [JSInvokable]
+    public void OnCommand(string command)
+    {
+        if (command.StartsWith("input:", StringComparison.Ordinal))
+        {
+            ApplyInput(command);
+            return;
+        }
+
+        switch (command)
+        {
+            case "shoot":
+                Shoot();
+                break;
+            case "pause":
+                if (_game.Status == AsteroidsStatus.Playing)
+                {
+                    _game.Pause();
+                    StateHasChanged();
+                }
+                else if (_game.Status == AsteroidsStatus.Paused)
+                {
+                    ResumeGame();
+                }
+
+                break;
+            case "resume":
+                ResumeGame();
+                break;
+            case "start":
+            case "restart":
+                StartGame();
+                StateHasChanged();
+                break;
+        }
+    }
+
+    private void ApplyInput(string command)
+    {
+        if (command == "input:reset")
+        {
+            _game.ResetInputs();
+            return;
+        }
+
+        string[] parts = command.Split(':');
+        if (parts.Length != 3)
+        {
+            return;
+        }
+
+        bool down = parts[2] == "1";
+        switch (parts[1])
+        {
+            case "left": _game.SetLeft(down); break;
+            case "right": _game.SetRight(down); break;
+            case "thrust": _game.SetThrust(down); break;
+            case "fire": _game.SetFire(down); break;
+        }
+    }
+
+    private object BuildFrame(double timestamp)
+    {
+        var asteroids = new List<object>(_game.Asteroids.Count);
+        foreach (Asteroid asteroid in _game.Asteroids)
+        {
+            asteroids.Add(new
+            {
+                x = asteroid.X,
+                y = asteroid.Y,
+                r = asteroid.Radius,
+                angle = asteroid.Rotation,
+                seed = asteroid.ShapeSeed,
+                size = asteroid.Size
+            });
+        }
+
+        var bullets = new List<object>(_game.Bullets.Count);
+        foreach (AsteroidBullet bullet in _game.Bullets)
+        {
+            bullets.Add(new { x = bullet.X, y = bullet.Y });
+        }
+
+        return new
+        {
+            status = _game.Status.ToString().ToLowerInvariant(),
+            score = _game.Score,
+            best = _game.Best,
+            isNewBest = _game.IsNewBest,
+            lives = _game.Lives,
+            level = _game.Level,
+            shipX = _game.ShipX,
+            shipY = _game.ShipY,
+            shipAngle = _game.ShipAngle,
+            shipSpeed = _game.ShipSpeed,
+            invulnerable = _game.Invulnerable,
+            thrust = _game.IsThrusting,
+            asteroids,
+            bullets,
+            frameTime = timestamp
+        };
+    }
+
+    private void StartGame()
+    {
+        _game.Start();
+        _lastTimestamp = -1;
+        SyncHud();
+    }
+
+    private void ResumeGame()
+    {
+        _game.Resume();
+        SyncHud();
+    }
+
+    private void Shoot()
+    {
+        _game.ShootNow();
+        SyncHud();
+    }
+
+    private void PersistBestIfIncreased()
+    {
+        if (_game.Best <= _lastPersistedBest)
+        {
+            return;
+        }
+
+        _lastPersistedBest = _game.Best;
+        _ = PersistBestAsync();
+    }
+
+    private void SyncHud()
+    {
+        if (_hudScore == _game.Score
+            && _hudLives == _game.Lives
+            && _hudLevel == _game.Level
+            && _hudBest == _game.Best
+            && _hudStatus == _game.Status)
+        {
+            return;
+        }
+
+        _hudScore = _game.Score;
+        _hudLives = _game.Lives;
+        _hudLevel = _game.Level;
+        _hudBest = _game.Best;
+        _hudStatus = _game.Status;
+        StateHasChanged();
+    }
+
+    private async Task PersistBestAsync()
+    {
+        IJSObjectReference? module = _module;
+        if (module is null)
+        {
+            return;
+        }
+
+        try
+        {
+            await module.InvokeVoidAsync("saveBest", _game.Best);
+        }
+        catch (JSDisconnectedException)
+        {
+            // 页面已卸载，忽略。
+        }
+    }
+
+    public async ValueTask DisposeAsync()
+    {
+        IJSObjectReference? module = _module;
+        _module = null;
+
+        if (module is not null)
+        {
+            try
+            {
+                await module.InvokeVoidAsync("dispose");
+                await module.DisposeAsync();
+            }
+            catch (JSDisconnectedException)
+            {
+                // 页面已卸载，忽略。
+            }
+        }
+
+        _selfReference?.Dispose();
+    }
+}

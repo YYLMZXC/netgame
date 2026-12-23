@@ -1,118 +1,273 @@
-using NetGame.MiniGolf.Game;
-using NetGame.NeonBeat.Game;
-using NetGame.LaserMaze.Game;
+using System.Reflection;
+using NetGame.Asteroids.Game;
+using NetGame.DotsBoxes.Game;
+using NetGame.VideoPoker.Game;
 
 static void Check(bool condition, string message)
 {
     if (!condition) throw new Exception("断言失败: " + message);
 }
 
-static void AdvanceTo(NeonBeatGame game, float target)
+static T Field<T>(object target, string name)
 {
-    int guard = 0;
-    while (game.Time < target - 0.0001f && guard++ < 100000)
+    FieldInfo? field = target.GetType().GetField(name, BindingFlags.Instance | BindingFlags.NonPublic);
+    if (field is null) throw new Exception("未找到字段 " + name);
+    return (T)field.GetValue(target)!;
+}
+
+static void SetField(object target, string name, object value)
+{
+    FieldInfo? field = target.GetType().GetField(name, BindingFlags.Instance | BindingFlags.NonPublic);
+    if (field is null) throw new Exception("未找到字段 " + name);
+    field.SetValue(target, value);
+}
+
+static void InvokePrivate(object target, string name)
+{
+    MethodInfo? method = target.GetType().GetMethod(name, BindingFlags.Instance | BindingFlags.NonPublic);
+    if (method is null) throw new Exception("未找到方法 " + name);
+    method.Invoke(target, null);
+}
+
+// ---------- 霓虹视频扑克 ----------
+static PokerCard C(int rank, int suit) => new(rank, suit);
+
+Check(VideoPokerGame.Evaluate(new[] { C(14, 0), C(13, 0), C(12, 0), C(11, 0), C(10, 0) }) == PokerHand.RoyalFlush, "皇家同花顺");
+Check(VideoPokerGame.Evaluate(new[] { C(9, 1), C(8, 1), C(7, 1), C(6, 1), C(5, 1) }) == PokerHand.StraightFlush, "同花顺");
+Check(VideoPokerGame.Evaluate(new[] { C(9, 0), C(9, 1), C(9, 2), C(9, 3), C(2, 0) }) == PokerHand.FourOfAKind, "四条");
+Check(VideoPokerGame.Evaluate(new[] { C(9, 0), C(9, 1), C(9, 2), C(2, 3), C(2, 0) }) == PokerHand.FullHouse, "葫芦");
+Check(VideoPokerGame.Evaluate(new[] { C(14, 2), C(11, 2), C(8, 2), C(5, 2), C(2, 2) }) == PokerHand.Flush, "同花");
+Check(VideoPokerGame.Evaluate(new[] { C(5, 0), C(4, 1), C(3, 2), C(2, 3), C(14, 0) }) == PokerHand.Straight, "A2345 最小顺子");
+Check(VideoPokerGame.Evaluate(new[] { C(10, 0), C(9, 1), C(8, 2), C(7, 3), C(6, 0) }) == PokerHand.Straight, "普通顺子");
+Check(VideoPokerGame.Evaluate(new[] { C(7, 0), C(7, 1), C(7, 2), C(13, 3), C(2, 0) }) == PokerHand.ThreeOfAKind, "三条");
+Check(VideoPokerGame.Evaluate(new[] { C(13, 0), C(13, 1), C(3, 2), C(3, 3), C(9, 0) }) == PokerHand.TwoPair, "两对");
+Check(VideoPokerGame.Evaluate(new[] { C(11, 0), C(11, 1), C(5, 2), C(3, 3), C(2, 0) }) == PokerHand.JacksOrBetter, "一对 J");
+Check(VideoPokerGame.Evaluate(new[] { C(14, 0), C(14, 1), C(2, 2), C(3, 3), C(4, 0) }) == PokerHand.JacksOrBetter, "一对 A");
+Check(VideoPokerGame.Evaluate(new[] { C(10, 0), C(10, 1), C(14, 2), C(13, 3), C(2, 0) }) == PokerHand.HighCard, "一对 10 不入奖");
+Check(VideoPokerGame.Evaluate(new[] { C(14, 0), C(13, 1), C(12, 2), C(11, 3), C(9, 0) }) == PokerHand.HighCard, "高牌");
+
+Check(VideoPokerGame.GetPayout(PokerHand.RoyalFlush, 10) == 2500, "皇家赔付");
+Check(VideoPokerGame.GetPayout(PokerHand.StraightFlush, 10) == 500, "同花顺赔付");
+Check(VideoPokerGame.GetPayout(PokerHand.FourOfAKind, 10) == 250, "四条赔付");
+Check(VideoPokerGame.GetPayout(PokerHand.FullHouse, 10) == 90, "葫芦赔付");
+Check(VideoPokerGame.GetPayout(PokerHand.Flush, 10) == 60, "同花赔付");
+Check(VideoPokerGame.GetPayout(PokerHand.Straight, 10) == 40, "顺子赔付");
+Check(VideoPokerGame.GetPayout(PokerHand.ThreeOfAKind, 10) == 30, "三条赔付");
+Check(VideoPokerGame.GetPayout(PokerHand.TwoPair, 10) == 20, "两对赔付");
+Check(VideoPokerGame.GetPayout(PokerHand.JacksOrBetter, 10) == 10, "一对 J 赔付");
+Check(VideoPokerGame.GetPayout(PokerHand.HighCard, 10) == 0, "高牌无赔付");
+
+var poker = new VideoPokerGame(123);
+Check(poker.Status == VideoPokerStatus.Ready && poker.Credits == 100 && poker.BestCredits == 100 && poker.HandsPlayed == 0, "扑克初始状态");
+poker.Start();
+Check(poker.Status == VideoPokerStatus.Holding && poker.Credits == 90 && poker.HandsPlayed == 1 && poker.HeldCount == 0, "发牌扣筹码");
+PokerCard[] initial = poker.Hand.ToArray();
+Check(initial.Distinct().Count() == 5, "五张牌不重复");
+PokerCard kept = initial[0];
+Check(poker.ToggleHold(0) && poker.HeldCount == 1 && poker.IsHeld(0) && !poker.IsHeld(1), "保留第一张");
+Check(poker.Draw() && poker.Status == VideoPokerStatus.Result, "摸牌结算");
+Check(poker.Hand[0] == kept, "保留牌不变");
+Check(poker.Hand.ToArray().Distinct().Count() == 5, "换牌后仍不重复");
+for (int i = 1; i < 5; i++)
+{
+    Check(!poker.Hand.Contains(initial[i]), "未保留的旧牌已被替换");
+}
+Check(poker.LastHand == VideoPokerGame.Evaluate(poker.Hand), "最终牌型一致");
+Check(poker.LastPayout == VideoPokerGame.GetPayout(poker.LastHand, VideoPokerGame.Bet), "赔付计算一致");
+Check(poker.Credits == 90 + poker.LastPayout, "筹码入账");
+Check(!poker.ToggleHold(0), "结算后不能改保留");
+int beforeNext = poker.Credits;
+Check(poker.NextHand() && poker.Status == VideoPokerStatus.Holding && poker.Credits == beforeNext - 10 && poker.HandsPlayed == 2 && poker.HeldCount == 0, "下一手扣筹码");
+Check(poker.Draw() && poker.Status == VideoPokerStatus.Result, "第二手结算");
+SetField(poker, "<Credits>k__BackingField", 5);
+Check(!poker.NextHand() && poker.Status == VideoPokerStatus.Over, "筹码不足结束");
+poker.SetBest(250);
+Check(poker.BestCredits == 250, "设置最佳筹码");
+poker.Start();
+Check(poker.Credits == 90 && poker.BestCredits == 250 && !poker.IsNewBest && poker.Status == VideoPokerStatus.Holding, "重开保留最佳");
+
+// ---------- 霓虹小行星 ----------
+var ship = new AsteroidsGame(42);
+Check(ship.Status == AsteroidsStatus.Ready && ship.Lives == 3 && ship.Level == 1, "小行星初始状态");
+ship.Start();
+Check(ship.Status == AsteroidsStatus.Playing && ship.Lives == 3 && ship.Level == 1 && ship.Asteroids.Count == 4, "开局四颗小行星");
+Check(ship.Asteroids.All(a => a.Size == 2 && MathF.Abs(a.Radius - 32f) < 0.01f), "开局全为大型");
+Check(MathF.Abs(ship.ShipX - 280f) < 0.01f && MathF.Abs(ship.ShipY - 210f) < 0.01f, "飞船初始位置");
+
+float angle0 = ship.ShipAngle;
+ship.SetRight(true);
+ship.Update(0.05f);
+ship.Update(0.05f);
+ship.SetRight(false);
+Check(ship.ShipAngle > angle0 + 0.3f, "右转");
+float angle1 = ship.ShipAngle;
+ship.SetLeft(true);
+ship.Update(0.05f);
+ship.Update(0.05f);
+ship.SetLeft(false);
+Check(ship.ShipAngle < angle1 - 0.3f, "左转");
+
+float x0 = ship.ShipX;
+float y0 = ship.ShipY;
+ship.SetThrust(true);
+ship.Update(0.2f);
+Check(ship.ShipSpeed > 5f && (ship.ShipX != x0 || ship.ShipY != y0), "推进移动");
+ship.SetThrust(false);
+float speedAfter = ship.ShipSpeed;
+ship.Update(0.5f);
+Check(ship.ShipSpeed < speedAfter, "松键后减速");
+
+SetField(ship, "<ShipX>k__BackingField", 559f);
+SetField(ship, "<ShipVx>k__BackingField", 200f);
+SetField(ship, "<ShipVy>k__BackingField", 0f);
+ship.Update(0.1f);
+Check(ship.ShipX >= 0f && ship.ShipX < 40f && ship.ShipX < AsteroidsGame.BoardWidth, "左右环绕");
+
+var shooter = new AsteroidsGame(7);
+shooter.Start();
+var shooterAsteroids = Field<List<Asteroid>>(shooter, "_asteroids");
+shooterAsteroids.Clear();
+shooterAsteroids.Add(new Asteroid { X = 10f, Y = 10f, Radius = 32f, Size = 2, Vx = 0f, Vy = 0f });
+shooter.SetFire(false);
+Check(shooter.ShootNow() && shooter.Bullets.Count == 1, "立即开火");
+Check(!shooter.ShootNow() && shooter.Bullets.Count == 1, "冷却期间不能连发");
+for (int i = 0; i < 5; i++) shooter.Update(0.05f);
+Check(shooter.ShootNow() && shooter.Bullets.Count == 2, "冷却后可再开火");
+shooter.SetFire(false);
+
+var splitter = new AsteroidsGame(42);
+splitter.Start();
+var splitAsteroids = Field<List<Asteroid>>(splitter, "_asteroids");
+splitAsteroids.Clear();
+splitAsteroids.Add(new Asteroid { X = 280f, Y = 130f, Radius = 32f, Size = 2, Vx = 0f, Vy = 0f });
+splitter.SetFire(true);
+int guard = 0;
+while (splitter.Score == 0 && guard++ < 60) splitter.Update(0.02f);
+splitter.SetFire(false);
+Check(splitter.Score == 20, "击碎大型得 20 分");
+Check(splitter.Asteroids.Count == 2 && splitter.Asteroids.All(a => a.Size == 1 && MathF.Abs(a.Radius - 20f) < 0.01f), "大型分裂为两颗中型");
+Check(splitter.Bullets.Count == 0, "命中后子弹消失");
+
+var clearer = new AsteroidsGame(5);
+clearer.Start();
+var clearAsteroids = Field<List<Asteroid>>(clearer, "_asteroids");
+clearAsteroids.Clear();
+clearAsteroids.Add(new Asteroid { X = 280f, Y = 130f, Radius = 12f, Size = 0, Vx = 0f, Vy = 0f });
+clearer.SetFire(true);
+guard = 0;
+while (clearer.Level == 1 && guard++ < 80) clearer.Update(0.02f);
+clearer.SetFire(false);
+Check(clearer.Level == 2 && clearer.Score == 200, "清空波次加分并进入第二波");
+Check(clearer.Asteroids.Count == 5 && clearer.Asteroids.All(a => a.Size == 2), "第二波数量与大小");
+
+var crashing = new AsteroidsGame(9);
+crashing.Start();
+var crashAsteroids = Field<List<Asteroid>>(crashing, "_asteroids");
+crashAsteroids.Clear();
+crashAsteroids.Add(new Asteroid { X = 280f, Y = 210f, Radius = 32f, Size = 0, Vx = 0f, Vy = 0f });
+SetField(crashing, "<Invulnerable>k__BackingField", 0f);
+crashing.Update(0.01f);
+Check(crashing.Lives == 2 && crashing.Invulnerable > 1f, "撞毁掉命并进入无敌");
+crashing.Update(0.05f);
+Check(crashing.Lives == 2, "无敌期间不再扣命");
+SetField(crashing, "<Invulnerable>k__BackingField", 0f);
+crashing.Update(0.01f);
+Check(crashing.Lives == 1, "再次撞击继续掉命");
+SetField(crashing, "<Score>k__BackingField", 45);
+SetField(crashing, "<Invulnerable>k__BackingField", 0f);
+crashing.Update(0.01f);
+Check(crashing.Lives == 0 && crashing.Status == AsteroidsStatus.Over && crashing.Best == 45 && crashing.IsNewBest, "生命耗尽结束并记录最佳");
+crashing.Start();
+Check(crashing.Status == AsteroidsStatus.Playing && crashing.Lives == 3 && crashing.Score == 0 && crashing.Best == 45 && !crashing.IsNewBest, "小行星重开保留最佳");
+
+var pausing = new AsteroidsGame(11);
+pausing.Start();
+float pausedX = pausing.ShipX;
+pausing.SetThrust(true);
+pausing.Update(0.1f);
+pausing.Pause();
+float pausedSpeed = pausing.ShipSpeed;
+pausing.Update(0.5f);
+Check(pausing.Status == AsteroidsStatus.Paused && pausing.ShipSpeed == pausedSpeed, "暂停冻结");
+pausing.Resume();
+Check(pausing.Status == AsteroidsStatus.Playing, "继续游戏");
+
+// ---------- 霓虹点格棋 ----------
+var dots = new DotsBoxesGame(42);
+Check(dots.Status == DotsStatus.Ready && dots.Turn == 0 && dots.BoxesLeft == 16, "点格棋初始状态");
+dots.Start();
+Check(dots.Status == DotsStatus.Playing && dots.Edges.All(e => e == -1) && dots.Boxes.All(b => b == -1), "棋盘清空");
+Check(dots.ClaimEdge(-1) is null && dots.ClaimEdge(40) is null, "越界边无效");
+Check(dots.ClaimEdge(0) == 0 && dots.Edges[0] == 0 && dots.Turn == 1, "玩家画线后轮到电脑");
+Check(dots.ClaimEdge(1) is null && dots.Turn == 1, "电脑回合玩家不能落线");
+DotsMove? aiFirst = dots.ComputerMove();
+Check(aiFirst.HasValue && aiFirst.Value.EdgeId >= 0 && dots.Edges[aiFirst.Value.EdgeId] == 1, "电脑画出合法边");
+Check(dots.Turn == 0, "电脑未围格则轮到玩家");
+
+var oneBox = new DotsBoxesGame(7);
+oneBox.Start();
+int[] e1 = Field<int[]>(oneBox, "_edges");
+e1[0] = 0;
+e1[4] = 0;
+e1[20] = 0;
+Check(oneBox.ClaimEdge(21) == 1 && oneBox.PlayerScore == 1 && oneBox.Turn == 0 && oneBox.Boxes[0] == 0 && oneBox.BoxesLeft == 15, "围成一格并继续走");
+
+var twoBoxes = new DotsBoxesGame(7);
+twoBoxes.Start();
+int[] e2 = Field<int[]>(twoBoxes, "_edges");
+e2[0] = 0;
+e2[4] = 0;
+e2[20] = 0;
+e2[1] = 0;
+e2[5] = 0;
+e2[22] = 0;
+Check(twoBoxes.ClaimEdge(21) == 2 && twoBoxes.PlayerScore == 2 && twoBoxes.Turn == 0 && twoBoxes.Boxes[0] == 0 && twoBoxes.Boxes[1] == 0, "一条边围成两格");
+
+var ai = new DotsBoxesGame(9);
+ai.Start();
+int[] e3 = Field<int[]>(ai, "_edges");
+e3[0] = 1;
+e3[4] = 1;
+e3[20] = 1;
+SetField(ai, "_turn", 1);
+DotsMove? aiBox = ai.ComputerMove();
+Check(aiBox.HasValue && aiBox.Value.Boxes == 1 && ai.ComputerScore == 1 && ai.Turn == 1 && ai.Edges[21] == 1, "电脑优先围格并连走");
+
+var sim = new DotsBoxesGame(123);
+sim.Start();
+int moves = 0;
+while (sim.Status == DotsStatus.Playing && moves++ < 200)
+{
+    if (sim.Turn == 0)
     {
-        float dt = Math.Min(0.01f, target - game.Time);
-        game.Update(dt);
+        int edge = -1;
+        for (int e = 0; e < 40; e++)
+        {
+            if (sim.Edges[e] == -1) { edge = e; break; }
+        }
+
+        Check(edge >= 0 && sim.ClaimEdge(edge).HasValue, "玩家落子有效");
+    }
+    else
+    {
+        DotsMove? mv = sim.ComputerMove();
+        Check(mv.HasValue && sim.Edges[mv.Value.EdgeId] == 1, "电脑落子有效");
     }
 }
 
-// ---------- 霓虹迷你高尔夫 ----------
-var golf = new MiniGolfGame();
-Check(golf.Status == MiniGolfStatus.Ready && golf.HoleIndex == 0 && golf.TotalHoles == 3, "高尔夫初始状态");
-golf.Start();
-Check(golf.Status == MiniGolfStatus.Playing && golf.Par == 2 && golf.HoleStrokes == 0 && golf.TotalStrokes == 0, "高尔夫开局");
-Check(MathF.Abs(golf.BallX - 105f) < 0.01f && MathF.Abs(golf.BallY - 300f) < 0.01f, "第一洞摆球");
-Check(golf.BeginAim(golf.BallX, golf.BallY), "开始瞄准");
-Check(!golf.EndAim() && golf.HoleStrokes == 0, "零力度不出杆");
-Check(golf.BeginAim(golf.HoleX, golf.HoleY), "朝球洞瞄准");
-Check(golf.EndAim() && golf.HoleStrokes == 1 && golf.TotalStrokes == 1 && golf.IsMoving, "第一杆出杆");
-Check(!golf.BeginAim(0, 0), "球滚动时不能再次瞄准");
-int guard = 0;
-while (golf.HoleIndex == 0 && guard++ < 600) golf.Update(1f / 60f);
-Check(golf.HoleIndex == 1 && golf.TotalStrokes == 1 && golf.HoleStrokes == 0 && golf.Par == 3, "一杆进洞并进入第二洞");
-Check(golf.Walls.Count == 2 && MathF.Abs(golf.BallX - 95f) < 0.01f, "第二洞摆位与障碍");
-Check(golf.BeginAim(golf.BallX + 200f, golf.BallY) && golf.EndAim(), "第二洞向右击球");
-Check(golf.IsMoving && golf.TotalStrokes == 2, "第二杆计数");
-float maxX = golf.BallX;
-for (int i = 0; i < 600; i++)
-{
-    golf.Update(1f / 60f);
-    maxX = MathF.Max(maxX, golf.BallX);
-    Check(golf.BallX >= MiniGolfGame.BallRadius - 0.01f && golf.BallX <= MiniGolfGame.BoardWidth - MiniGolfGame.BallRadius + 0.01f, "球不越界 X");
-    Check(golf.BallY >= MiniGolfGame.BallRadius - 0.01f && golf.BallY <= MiniGolfGame.BoardHeight - MiniGolfGame.BallRadius + 0.01f, "球不越界 Y");
-}
-Check(maxX <= 255f - MiniGolfGame.BallRadius + 0.05f, $"撞墙反弹不穿透 maxX={maxX}");
-Check(!golf.IsMoving, "摩擦后球会停下");
-golf.Start();
-Check(golf.HoleIndex == 0 && golf.TotalStrokes == 0 && golf.HoleStrokes == 0 && !golf.IsAiming, "高尔夫重开归零");
+Check(sim.Status == DotsStatus.Over && sim.PlayerScore + sim.ComputerScore == 16 && sim.BoxesLeft == 0, "整局结束分数完整");
+Check(sim.Edges.Count(e => e != -1) == 40, "四十条边全部画完");
 
-// ---------- 霓虹节拍 ----------
-var beat = new NeonBeatGame(123);
-beat.Start();
-Check(beat.Status == NeonBeatStatus.Playing && beat.Notes.Count == NeonBeatGame.NoteCount && beat.TotalNotes == 64, "节拍开局谱面");
-Check(beat.Duration > beat.Notes[^1].HitTime && beat.Notes[0].HitTime == NeonBeatGame.LeadIn, "节拍时长与起始音符");
-for (int i = 1; i < beat.Notes.Count; i++)
-{
-    Check(MathF.Abs((beat.Notes[i].HitTime - beat.Notes[i - 1].HitTime) - NeonBeatGame.BeatInterval) < 0.001f, "音符等间隔");
-}
-Check(beat.Tap(0) == BeatJudge.Empty && beat.Combo == 0 && beat.JudgeSerial == 1, "过早空拍");
-AdvanceTo(beat, beat.Notes[0].HitTime);
-BeatJudge first = beat.Tap(beat.Notes[0].Lane);
-Check(first == BeatJudge.Perfect && beat.PerfectCount == 1 && beat.Combo == 1 && beat.Score == 102, "第一个完美判定");
-Check(beat.Notes[0].State == NoteState.Hit, "第一个音符标记命中");
+var streak = new DotsBoxesGame(5);
+streak.Start();
+SetField(streak, "<PlayerScore>k__BackingField", 9);
+SetField(streak, "<ComputerScore>k__BackingField", 7);
+InvokePrivate(streak, "EndGame");
+Check(streak.Status == DotsStatus.Over && streak.Wins == 1 && streak.BestWins == 1 && streak.IsNewBest, "玩家获胜计入连胜与最佳");
+streak.Start();
+SetField(streak, "<PlayerScore>k__BackingField", 7);
+SetField(streak, "<ComputerScore>k__BackingField", 9);
+InvokePrivate(streak, "EndGame");
+Check(streak.Status == DotsStatus.Over && streak.Wins == 0 && streak.BestWins == 1 && !streak.IsNewBest, "落败清零连胜并保留最佳");
 
-AdvanceTo(beat, beat.Notes[1].HitTime);
-int secondLane = beat.Notes[1].Lane;
-Check(beat.Tap(secondLane) == BeatJudge.Perfect && beat.Combo == 2 && beat.Score == 206 && beat.MaxCombo == 2, "第二连击加分");
-Check(beat.Tap((secondLane + 1) % NeonBeatGame.Lanes) == BeatJudge.Empty && beat.Combo == 0, "空拍断连击");
-
-AdvanceTo(beat, beat.Notes[2].HitTime + NeonBeatGame.GoodWindow + 0.05f);
-Check(beat.Notes[2].State == NoteState.Missed && beat.MissedCount == 1, "漏掉音符判定");
-while (beat.Status == NeonBeatStatus.Playing) beat.Update(0.05f);
-Check(beat.Status == NeonBeatStatus.Over && beat.Best == beat.Score && beat.IsNewBest, "节拍结束并刷新最佳");
-Check(beat.PerfectCount + beat.GreatCount + beat.GoodCount + beat.MissedCount == beat.TotalNotes, "所有音符最终结算");
-beat.Start();
-Check(beat.Status == NeonBeatStatus.Playing && beat.Score == 0 && beat.Combo == 0 && beat.Best > 0 && !beat.IsNewBest, "节拍重开保留最佳");
-
-var beatGreat = new NeonBeatGame(7);
-beatGreat.Start();
-AdvanceTo(beatGreat, beatGreat.Notes[0].HitTime + 0.08f);
-Check(beatGreat.Tap(beatGreat.Notes[0].Lane) == BeatJudge.Great && beatGreat.GreatCount == 1 && beatGreat.Combo == 1, "优秀判定窗口");
-var beatGood = new NeonBeatGame(8);
-beatGood.Start();
-AdvanceTo(beatGood, beatGood.Notes[0].HitTime + 0.14f);
-Check(beatGood.Tap(beatGood.Notes[0].Lane) == BeatJudge.Good && beatGood.GoodCount == 1 && beatGood.Combo == 1, "不错判定窗口");
-var beatZero = new NeonBeatGame(99);
-beatZero.Start();
-while (beatZero.Status == NeonBeatStatus.Playing) beatZero.Update(0.05f);
-Check(beatZero.Status == NeonBeatStatus.Over && beatZero.Score == 0 && beatZero.Best == 0 && !beatZero.IsNewBest, "零分不刷新纪录");
-
-// ---------- 霓虹激光 ----------
-var laser = new LaserMazeGame();
-Check(laser.Status == LaserStatus.Ready && laser.LevelIndex == 0 && laser.TotalLevels == 4, "激光初始状态");
-laser.Start();
-Check(laser.Status == LaserStatus.Playing && laser.EmitterX == 0 && laser.EmitterY == 3 && laser.TargetX == 3 && laser.TargetY == 0, "第一关摆位");
-Check(laser.Mirrors.Count == 1 && !laser.TargetHit && laser.Beam.Count > 1, "第一关初始光路未命中");
-Check(!laser.ToggleMirror(0, 0) && laser.Moves == 0, "点击空格无效");
-Check(laser.ToggleMirror(3, 3) && laser.Status == LaserStatus.LevelClear && laser.Moves == 1 && laser.TotalMoves == 1 && laser.TargetHit, "第一关解谜");
-Check(laser.Beam[^1] == new CellPoint(3, 0), "第一关光束到达目标");
-Check(!laser.ToggleMirror(3, 3) && laser.Moves == 1, "过关后锁定镜子");
-Check(laser.NextLevel() && laser.Status == LaserStatus.Playing && laser.LevelIndex == 1 && laser.Moves == 0 && laser.TotalMoves == 1 && laser.Mirrors.Count == 2, "进入第二关");
-Check(laser.ToggleMirror(3, 1) && laser.Status == LaserStatus.Playing && laser.Moves == 1 && !laser.TargetHit, "第二关只转一面镜未命中");
-Check(laser.ToggleMirror(3, 4) && laser.Status == LaserStatus.LevelClear && laser.Moves == 2 && laser.TotalMoves == 3 && laser.TargetHit, "第二关解谜");
-Check(laser.NextLevel() && laser.LevelIndex == 2 && laser.Moves == 0 && laser.TotalMoves == 3 && laser.Mirrors.Count == 3, "进入第三关");
-Check(laser.ToggleMirror(2, 5) && laser.Status == LaserStatus.Playing, "第三关第一步");
-Check(laser.ToggleMirror(2, 2) && laser.Status == LaserStatus.Playing, "第三关第二步仍未命中");
-Check(laser.ToggleMirror(5, 2) && laser.Status == LaserStatus.LevelClear && laser.Moves == 3 && laser.TotalMoves == 6 && laser.TargetHit, "第三关解谜");
-Check(laser.NextLevel() && laser.LevelIndex == 3 && laser.Moves == 0 && laser.TotalMoves == 6 && laser.Mirrors.Count == 4, "进入第四关");
-Check(laser.ToggleMirror(3, 0) && laser.Status == LaserStatus.Playing, "第四关第一步");
-Check(laser.ToggleMirror(3, 4) && laser.Status == LaserStatus.Playing, "第四关第二步");
-Check(laser.ToggleMirror(1, 4) && laser.Status == LaserStatus.Playing, "第四关第三步仍未命中");
-Check(laser.ToggleMirror(1, 2) && laser.Status == LaserStatus.Over && laser.Moves == 4 && laser.TotalMoves == 10 && laser.TargetHit, "第四关通关");
-Check(laser.Best == 10 && laser.IsNewBest, "激光最佳步数记录");
-Check(!laser.NextLevel(), "通关后不能再进入下一关");
-laser.Start();
-Check(laser.Status == LaserStatus.Playing && laser.LevelIndex == 0 && laser.TotalMoves == 0 && laser.Moves == 0 && laser.Best == 10 && !laser.IsNewBest, "激光重开并保留最佳");
-
-Console.WriteLine("三款新游戏规则引擎检查通过：迷你高尔夫、霓虹节拍、霓虹激光");
+Console.WriteLine("三款新游戏规则引擎检查通过：视频扑克、霓虹小行星、霓虹点格棋");

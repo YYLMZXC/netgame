@@ -76,5 +76,8 @@
     <Project Path="src/NetGame.MiniGolf/NetGame.MiniGolf.csproj" />
     <Project Path="src/NetGame.NeonBeat/NetGame.NeonBeat.csproj" />
     <Project Path="src/NetGame.LaserMaze/NetGame.LaserMaze.csproj" />
+    <Project Path="src/NetGame.VideoPoker/NetGame.VideoPoker.csproj" />
+    <Project Path="src/NetGame.Asteroids/NetGame.Asteroids.csproj" />
+    <Project Path="src/NetGame.DotsBoxes/NetGame.DotsBoxes.csproj" />
   </Folder>
 </Solution>
