@@ -68,5 +68,6 @@ public static class GameCatalog
         new("霓虹找单词", "WordSearch", 5256, "wordsearch"),
         new("霓虹老虎机", "Slots", 5257, "slots"),
         new("霓虹躲避方块", "Dodge", 5258, "dodge"),
+        new("霓虹投篮", "Basketball", 5259, "basketball"),
     };
 }
