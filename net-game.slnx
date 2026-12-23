@@ -28,6 +28,7 @@
     <Project Path="src/NetGame.Sudoku/NetGame.Sudoku.csproj" />
     <Project Path="src/NetGame.Peg/NetGame.Peg.csproj" />
     <Project Path="src/NetGame.Checkers/NetGame.Checkers.csproj" />
+    <Project Path="src/NetGame.Lights/NetGame.Lights.csproj" />
     <Project Path="src/NetGame.Tetris/NetGame.Tetris.csproj" />
   </Folder>
 </Solution>
