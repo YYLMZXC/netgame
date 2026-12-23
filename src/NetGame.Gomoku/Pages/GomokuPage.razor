@@ -1,0 +1,296 @@
+@using NetGame.Gomoku.Game
+@inject IJSRuntime JS
+@implements IAsyncDisposable
+
+<PageTitle>霓虹五子棋 · C# 11 + WebAssembly</PageTitle>
+
+<main class="game">
+    <GameHeader Title="霓虹五子棋" Stats="Stats" />
+
+    <section class="board">
+        <canvas class="board-canvas" @ref="_canvasRef"></canvas>
+
+        @if (_game.Status == GomokuStatus.Ready)
+        {
+            <GameOverlay Title="霓虹五子棋" ButtonText="开始对局" OnAction="StartGame">
+            你执黑先行，任意方向先连成五子获胜 · 电脑会封堵你的活三与冲四 · 15 × 15 棋盘
+            </GameOverlay>
+        }
+        else if (_game.Status == GomokuStatus.Over)
+        {
+            <GameOverlay Title="@ResultTitle" IsOver="true" ButtonText="再来一局" OnAction="StartGame">
+            共 <strong>@_game.MoveCount</strong> 手 · 胜场 <strong>@_game.Wins</strong> · 最佳连胜 <strong>@_game.BestStreak</strong>
+                @if (_isNewRecord)
+                {
+                    <span class="record">刷新纪录！</span>
+                }
+            </GameOverlay>
+        }
+    </section>
+
+    <footer class="game-footer">
+        <p class="hint">点击交叉点落子 · 轮次 @TurnText · R 重新开始</p>
+        <div class="pad">
+            <button type="button" class="pad-key" @onclick="Restart">重新开始</button>
+        </div>
+    </footer>
+</main>
+
+@code {
+    private IReadOnlyList<StatItem> Stats => new StatItem[]
+    {
+        new StatItem("胜场", _game.Wins),
+        new StatItem("连胜", _game.Streak),
+        new StatItem("最佳连胜", _game.BestStreak == 0 ? "—" : _game.BestStreak.ToString())
+    };
+
+    private string TurnText => _game.Status == GomokuStatus.Over
+        ? "结束"
+        : _game.Current == GomokuGame.Player ? "你" : "电脑";
+
+    private string ResultTitle => _game.Result switch
+    {
+        GomokuResult.PlayerWin => "五子连珠",
+        GomokuResult.AiWin => "电脑赢了",
+        _ => "平局"
+    };
+
+    private readonly GomokuGame _game = new();
+
+    private ElementReference _canvasRef;
+    private IJSObjectReference? _module;
+    private DotNetObjectReference<GomokuPage>? _selfReference;
+
+    private bool _isNewRecord;
+    private bool _initialized;
+    private double _lastTimestamp;
+
+    private int _hudWins = -1;
+    private int _hudStreak = -1;
+    private int _hudBest = -1;
+    private int _hudMoves = -1;
+    private GomokuStatus _hudStatus = (GomokuStatus)(-1);
+
+    protected override async Task OnAfterRenderAsync(bool firstRender)
+    {
+        if (!firstRender || _initialized)
+        {
+            return;
+        }
+
+        _initialized = true;
+        _selfReference = DotNetObjectReference.Create(this);
+
+        try
+        {
+            _module = await JS.InvokeAsync<IJSObjectReference>("import", "./js/gomoku.js");
+
+            int best = await _module.InvokeAsync<int>("loadBestStreak");
+            _game.SetBestStreak(best);
+
+            await _module.InvokeVoidAsync("init", _canvasRef, _selfReference);
+        }
+        catch (JSException)
+        {
+            // 渲染脚本加载失败时保持界面可用。
+        }
+
+        SyncHud();
+    }
+
+    [JSInvokable]
+    public object OnFrame(double timestamp)
+    {
+        _lastTimestamp = timestamp;
+        SyncHud();
+        return BuildFrame(timestamp);
+    }
+
+    [JSInvokable]
+    public void OnCommand(string command)
+    {
+        if (command.StartsWith("place:", StringComparison.Ordinal))
+        {
+            if (int.TryParse(command.Substring(6), out int index))
+            {
+                Place(index);
+            }
+
+            return;
+        }
+
+        switch (command)
+        {
+            case "restart":
+                Restart();
+                break;
+            case "start":
+                StartGame();
+                break;
+            case "auto-pause":
+                break;
+        }
+    }
+
+    private void Place(int index)
+    {
+        if (_game.Status == GomokuStatus.Ready)
+        {
+            StartGame();
+            return;
+        }
+
+        if (_game.Status != GomokuStatus.Running)
+        {
+            return;
+        }
+
+        MoveOutcome outcome = _game.Place(index);
+        switch (outcome)
+        {
+            case MoveOutcome.Illegal:
+                PlaySound("illegal");
+                return;
+            case MoveOutcome.PlayerWin:
+                PlaySound("win");
+                break;
+            case MoveOutcome.AiWin:
+                PlaySound("lose");
+                break;
+            case MoveOutcome.Draw:
+                PlaySound("over");
+                break;
+            case MoveOutcome.Placed:
+                PlaySound("ai");
+                break;
+        }
+
+        SyncHud();
+    }
+
+    private void StartGame()
+    {
+        _game.Start();
+        _isNewRecord = false;
+        PlaySound("start");
+        SyncHud();
+    }
+
+    private void Restart()
+    {
+        _game.Restart();
+        _isNewRecord = false;
+        SyncHud();
+    }
+
+    private object BuildFrame(double timestamp)
+    {
+        var cells = new int[GomokuGame.CellCount];
+        for (int i = 0; i < cells.Length; i++)
+        {
+            cells[i] = _game.At(i);
+        }
+
+        return new
+        {
+            size = GomokuGame.Size,
+            status = _game.Status.ToString().ToLowerInvariant(),
+            current = _game.Current,
+            result = _game.Result.ToString().ToLowerInvariant(),
+            lastPlayer = _game.PlayerLastMove,
+            lastAi = _game.AiLastMove,
+            winLine = _game.WinLine.ToArray(),
+            moves = _game.MoveCount,
+            time = timestamp,
+            cells
+        };
+    }
+
+    private void SyncHud()
+    {
+        if (_hudWins == _game.Wins
+            && _hudStreak == _game.Streak
+            && _hudBest == _game.BestStreak
+            && _hudMoves == _game.MoveCount
+            && _hudStatus == _game.Status)
+        {
+            return;
+        }
+
+        if (_game.Status == GomokuStatus.Over && _hudStatus != GomokuStatus.Over)
+        {
+            _isNewRecord = _game.IsNewRecord;
+            _ = PersistBestAsync();
+        }
+
+        _hudWins = _game.Wins;
+        _hudStreak = _game.Streak;
+        _hudBest = _game.BestStreak;
+        _hudMoves = _game.MoveCount;
+        _hudStatus = _game.Status;
+
+        StateHasChanged();
+    }
+
+    private void PlaySound(string kind)
+    {
+        IJSObjectReference? module = _module;
+        if (module is null)
+        {
+            return;
+        }
+
+        _ = InvokeSoundAsync(module, kind);
+    }
+
+    private static async Task InvokeSoundAsync(IJSObjectReference module, string kind)
+    {
+        try
+        {
+            await module.InvokeVoidAsync("playSound", kind);
+        }
+        catch (JSDisconnectedException)
+        {
+            // 页面已卸载，忽略。
+        }
+    }
+
+    private async Task PersistBestAsync()
+    {
+        IJSObjectReference? module = _module;
+        if (module is null)
+        {
+            return;
+        }
+
+        try
+        {
+            await module.InvokeVoidAsync("saveBestStreak", _game.BestStreak);
+        }
+        catch (JSDisconnectedException)
+        {
+            // 页面已卸载，忽略。
+        }
+    }
+
+    public async ValueTask DisposeAsync()
+    {
+        IJSObjectReference? module = _module;
+        _module = null;
+
+        if (module is not null)
+        {
+            try
+            {
+                await module.InvokeVoidAsync("dispose");
+                await module.DisposeAsync();
+            }
+            catch (JSDisconnectedException)
+            {
+                // 页面已卸载，忽略。
+            }
+        }
+
+        _selfReference?.Dispose();
+    }
+}
