@@ -13,6 +13,7 @@
     <Project Path="src/NetGame.Whack/NetGame.Whack.csproj" />
     <Project Path="src/NetGame.Connect4/NetGame.Connect4.csproj" />
     <Project Path="src/NetGame.Link/NetGame.Link.csproj" />
+    <Project Path="src/NetGame.Maze/NetGame.Maze.csproj" />
     <Project Path="src/NetGame.Match3/NetGame.Match3.csproj" />
     <Project Path="src/NetGame.Memory/NetGame.Memory.csproj" />
     <Project Path="src/NetGame.Pac/NetGame.Pac.csproj" />

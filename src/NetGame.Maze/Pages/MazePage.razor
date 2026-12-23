@@ -1,0 +1,350 @@
+@using NetGame.Maze.Game
+@inject IJSRuntime JS
+@implements IAsyncDisposable
+
+<PageTitle>霓虹迷宫 · C# 11 + WebAssembly</PageTitle>
+
+<main class="game">
+    <GameHeader Title="霓虹迷宫" Stats="Stats" />
+
+    <section class="board">
+        <canvas class="board-canvas" @ref="_canvasRef"></canvas>
+
+        @if (_game.Status == MazeStatus.Ready)
+        {
+            <GameOverlay Title="霓虹迷宫" ButtonText="开始游戏" OnAction="StartGame">
+            走遍迷宫捡齐宝石，再回到出口过关 · 每关迷宫都会变大 · 时间是唯一的敌人
+            </GameOverlay>
+        }
+        else if (_game.Status == MazeStatus.LevelClear)
+        {
+            <GameOverlay Title="@($"第 {_game.Level} 关通过")" ButtonText="下一关" OnAction="NextLevel">
+            本关奖励 <strong>@_game.LastLevelBonus</strong> 分 · 当前总分 <strong>@_game.Score</strong>
+            </GameOverlay>
+        }
+        else if (_game.Status == MazeStatus.Lost)
+        {
+            <GameOverlay Title="时间到" IsOver="true" ButtonText="再来一局" OnAction="Restart">
+            倒在第 <strong>@_game.Level</strong> 关 · 总分 <strong>@_game.Score</strong> · 最高分 <strong>@_game.BestScore</strong>
+                @if (_isNewRecord)
+                {
+                    <span class="record">刷新纪录！</span>
+                }
+            </GameOverlay>
+        }
+    </section>
+
+    <footer class="game-footer">
+        <p class="hint">方向键 / WASD 移动 · 画布上滑动也可 · 剩余宝石 @_game.GemsLeft 颗 · R 重新开始</p>
+        <div class="pad">
+            <button type="button" class="pad-key pad-up" @onclick="() => Move(MazeDirection.Up)">▲</button>
+            <button type="button" class="pad-key pad-left" @onclick="() => Move(MazeDirection.Left)">◀</button>
+            <button type="button" class="pad-key pad-down" @onclick="() => Move(MazeDirection.Down)">▼</button>
+            <button type="button" class="pad-key pad-right" @onclick="() => Move(MazeDirection.Right)">▶</button>
+            <button type="button" class="pad-key pad-restart" @onclick="Restart">重新开始</button>
+        </div>
+    </footer>
+</main>
+
+@code {
+    private IReadOnlyList<StatItem> Stats => new StatItem[]
+    {
+        new StatItem("分数", _game.Score),
+        new StatItem("时间", $"{Math.Ceiling(_game.TimeLeft)}s"),
+        new StatItem("关卡", _game.Level)
+    };
+
+    private readonly MazeGame _game = new();
+
+    private ElementReference _canvasRef;
+    private IJSObjectReference? _module;
+    private DotNetObjectReference<MazePage>? _selfReference;
+
+    private double _lastTimestamp;
+    private double _accumulator;
+    private bool _isNewRecord;
+    private bool _initialized;
+
+    private int _hudScore = -1;
+    private int _hudSeconds = -1;
+    private int _hudLevel = -1;
+    private int _hudGems = -1;
+    private MazeStatus _hudStatus = (MazeStatus)(-1);
+
+    protected override async Task OnAfterRenderAsync(bool firstRender)
+    {
+        if (!firstRender || _initialized)
+        {
+            return;
+        }
+
+        _initialized = true;
+        _selfReference = DotNetObjectReference.Create(this);
+
+        try
+        {
+            _module = await JS.InvokeAsync<IJSObjectReference>("import", "./js/maze.js");
+
+            int best = await _module.InvokeAsync<int>("loadBest");
+            _game.SetBestScore(best);
+
+            await _module.InvokeVoidAsync("init", _canvasRef, _selfReference);
+        }
+        catch (JSException)
+        {
+            // 渲染脚本加载失败时保持界面可用。
+        }
+
+        SyncHud();
+    }
+
+    [JSInvokable]
+    public object OnFrame(double timestamp)
+    {
+        double delta = _lastTimestamp == 0 ? 0 : timestamp - _lastTimestamp;
+        _lastTimestamp = timestamp;
+
+        if (_game.Status == MazeStatus.Running)
+        {
+            _accumulator += Math.Min(delta, 120);
+
+            int guard = 0;
+            while (_accumulator >= 16.6667 && _game.Status == MazeStatus.Running && guard < 8)
+            {
+                _accumulator -= 16.6667;
+                _game.Update(16.6667 / 1000.0);
+                guard++;
+            }
+        }
+        else
+        {
+            _accumulator = 0;
+        }
+
+        SyncHud();
+        return BuildFrame(timestamp);
+    }
+
+    [JSInvokable]
+    public void OnCommand(string command)
+    {
+        switch (command)
+        {
+            case "up":
+                Move(MazeDirection.Up);
+                break;
+            case "down":
+                Move(MazeDirection.Down);
+                break;
+            case "left":
+                Move(MazeDirection.Left);
+                break;
+            case "right":
+                Move(MazeDirection.Right);
+                break;
+            case "next":
+                NextLevel();
+                break;
+            case "restart":
+                Restart();
+                break;
+            case "start":
+                StartGame();
+                break;
+            case "auto-pause":
+                break;
+        }
+    }
+
+    private void Move(MazeDirection direction)
+    {
+        if (_game.Status == MazeStatus.Ready)
+        {
+            StartGame();
+            return;
+        }
+
+        if (_game.Status == MazeStatus.LevelClear)
+        {
+            NextLevel();
+            return;
+        }
+
+        if (_game.Status != MazeStatus.Running)
+        {
+            return;
+        }
+
+        if (_game.Move(direction))
+        {
+            PlaySound("move");
+        }
+    }
+
+    private void StartGame()
+    {
+        _game.Start();
+        _isNewRecord = false;
+        _accumulator = 0;
+        _lastTimestamp = 0;
+        PlaySound("start");
+        SyncHud();
+    }
+
+    private void NextLevel()
+    {
+        _game.NextLevel();
+        _accumulator = 0;
+        _lastTimestamp = 0;
+        SyncHud();
+    }
+
+    private void Restart()
+    {
+        _game.Restart();
+        _isNewRecord = false;
+        _accumulator = 0;
+        _lastTimestamp = 0;
+        SyncHud();
+    }
+
+    private object BuildFrame(double timestamp)
+    {
+        int count = _game.CellCount;
+        var right = new int[count];
+        var down = new int[count];
+        var gems = new int[count];
+
+        for (int y = 0; y < _game.Rows; y++)
+        {
+            for (int x = 0; x < _game.Columns; x++)
+            {
+                int cell = y * _game.Columns + x;
+                right[cell] = x < _game.Columns - 1 && _game.WallAt(x, y, MazeDirection.Right) ? 1 : 0;
+                down[cell] = y < _game.Rows - 1 && _game.WallAt(x, y, MazeDirection.Down) ? 1 : 0;
+                gems[cell] = _game.IsGemAt(x, y) ? 1 : 0;
+            }
+        }
+
+        return new
+        {
+            cols = _game.Columns,
+            rows = _game.Rows,
+            status = _game.Status.ToString().ToLowerInvariant(),
+            level = _game.Level,
+            score = _game.Score,
+            gemsLeft = _game.GemsLeft,
+            exitX = _game.ExitX,
+            exitY = _game.ExitY,
+            px = Math.Round(_game.PlayerX, 3),
+            py = Math.Round(_game.PlayerY, 3),
+            moving = _game.IsMoving,
+            blocked = _game.ExitBlockedCount,
+            time = timestamp,
+            right,
+            down,
+            gems
+        };
+    }
+
+    private void SyncHud()
+    {
+        int seconds = (int)Math.Ceiling(_game.TimeLeft);
+
+        if (_hudScore == _game.Score
+            && _hudSeconds == seconds
+            && _hudLevel == _game.Level
+            && _hudGems == _game.GemsLeft
+            && _hudStatus == _game.Status)
+        {
+            return;
+        }
+
+        if (_hudGems > _game.GemsLeft && _game.GemsLeft >= 0)
+        {
+            PlaySound("gem");
+        }
+
+        if (_game.Status == MazeStatus.LevelClear && _hudStatus != MazeStatus.LevelClear)
+        {
+            PlaySound("clear");
+        }
+
+        if (_game.Status == MazeStatus.Lost && _hudStatus != MazeStatus.Lost)
+        {
+            _isNewRecord = _game.IsNewRecord;
+            PlaySound("over");
+            _ = PersistBestAsync();
+        }
+
+        _hudScore = _game.Score;
+        _hudSeconds = seconds;
+        _hudLevel = _game.Level;
+        _hudGems = _game.GemsLeft;
+        _hudStatus = _game.Status;
+
+        StateHasChanged();
+    }
+
+    private void PlaySound(string kind)
+    {
+        IJSObjectReference? module = _module;
+        if (module is null)
+        {
+            return;
+        }
+
+        _ = InvokeSoundAsync(module, kind);
+    }
+
+    private static async Task InvokeSoundAsync(IJSObjectReference module, string kind)
+    {
+        try
+        {
+            await module.InvokeVoidAsync("playSound", kind);
+        }
+        catch (JSDisconnectedException)
+        {
+            // 页面已卸载，忽略。
+        }
+    }
+
+    private async Task PersistBestAsync()
+    {
+        IJSObjectReference? module = _module;
+        if (module is null)
+        {
+            return;
+        }
+
+        try
+        {
+            await module.InvokeVoidAsync("saveBest", _game.BestScore);
+        }
+        catch (JSDisconnectedException)
+        {
+            // 页面已卸载，忽略。
+        }
+    }
+
+    public async ValueTask DisposeAsync()
+    {
+        IJSObjectReference? module = _module;
+        _module = null;
+
+        if (module is not null)
+        {
+            try
+            {
+                await module.InvokeVoidAsync("dispose");
+                await module.DisposeAsync();
+            }
+            catch (JSDisconnectedException)
+            {
+                // 页面已卸载，忽略。
+            }
+        }
+
+        _selfReference?.Dispose();
+    }
+}

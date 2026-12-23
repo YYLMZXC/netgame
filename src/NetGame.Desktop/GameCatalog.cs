@@ -32,5 +32,6 @@ public static class GameCatalog
         new("霓虹打地鼠", "Whack", 5220, "whack"),
         new("霓虹赛车躲避", "Racer", 5221, "racer"),
         new("霓虹连连看", "Link", 5222, "link"),
+        new("霓虹迷宫", "Maze", 5223, "maze"),
     };
 }
