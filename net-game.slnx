@@ -35,6 +35,7 @@
     <Project Path="src/NetGame.Hanoi/NetGame.Hanoi.csproj" />
     <Project Path="src/NetGame.TicTacToe/NetGame.TicTacToe.csproj" />
     <Project Path="src/NetGame.Simon/NetGame.Simon.csproj" />
+    <Project Path="src/NetGame.Platformer/NetGame.Platformer.csproj" />
     <Project Path="src/NetGame.Tetris/NetGame.Tetris.csproj" />
   </Folder>
 </Solution>

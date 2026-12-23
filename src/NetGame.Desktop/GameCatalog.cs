@@ -45,5 +45,6 @@ public static class GameCatalog
         new("霓虹汉诺塔", "Hanoi", 5233, "hanoi"),
         new("霓虹井字棋", "Tic-Tac-Toe", 5234, "tictactoe"),
         new("霓虹西蒙记忆", "Simon", 5235, "simon"),
+        new("霓虹平台跳跃", "Platformer", 5236, "platformer"),
     };
 }

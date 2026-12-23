@@ -1,0 +1,414 @@
+@using NetGame.Platformer.Game
+@inject IJSRuntime JS
+@implements IAsyncDisposable
+
+<PageTitle>霓虹平台跳跃 · C# 11 + WebAssembly</PageTitle>
+
+<main class="game">
+    <GameHeader Title="霓虹平台跳跃" Stats="Stats" />
+
+    <section class="board">
+        <canvas class="board-canvas" @ref="_canvasRef"></canvas>
+
+        @if (_game.Status == PlatformerStatus.Ready)
+        {
+            <GameOverlay Title="霓虹平台跳跃" ButtonText="开始跑酷" OnAction="StartGame">
+            三关横向卷轴 · ← → 移动、空格跳跃（短按小跳、长按高跳）· 踩小怪头顶可消灭，碰到会掉命 · 吃金币加分，跑到终点旗过关
+            </GameOverlay>
+        }
+        else if (_game.Status == PlatformerStatus.Paused)
+        {
+            <GameOverlay Title="已暂停" ButtonText="继续游戏" OnAction="TogglePause">
+                第 @(_game.LevelIndex + 1) 关 · @_game.LevelName · 分数 @_game.Score · 生命 @_game.Lives
+            </GameOverlay>
+        }
+        else if (_game.Status == PlatformerStatus.Over)
+        {
+            <GameOverlay Title="@(_game.Result == PlatformerResult.Win ? "全部通关" : "生命耗尽")" IsOver="true" ButtonText="再来一次" OnAction="StartGame">
+                分数 <strong>@_game.Score</strong> · 金币 <strong>@_game.Coins</strong> · 用时 <strong>@FormatTime(_game.TimeSeconds)</strong>
+                @if (_game.Result == PlatformerResult.Win)
+                {
+                    <span>· 最佳 <strong>@FormatBest</strong></span>
+                    @if (_isNewBest)
+                    {
+                        <span class="record">刷新纪录！</span>
+                    }
+                }
+                else
+                {
+                    <span>· 倒在第 <strong>@(_game.LevelIndex + 1)</strong> 关 @_game.LevelName</span>
+                }
+            </GameOverlay>
+        }
+    </section>
+
+    <footer class="game-footer">
+        <p class="hint">← → / A D 移动 · 空格 / ↑ 跳跃 · P 暂停 · R 重开 · 手机按住左右按钮移动</p>
+        <div class="pad">
+            <button type="button" class="pad-key" @onpointerdown="() => Hold(-1)" @onpointerup="Release" @onpointerleave="Release" @onpointercancel="Release">← 左</button>
+            <button type="button" class="pad-key pad-jump" @onpointerdown="JumpDown" @onpointerup="JumpUp" @onpointerleave="JumpUp" @onpointercancel="JumpUp">跳</button>
+            <button type="button" class="pad-key" @onpointerdown="() => Hold(1)" @onpointerup="Release" @onpointerleave="Release" @onpointercancel="Release">右 →</button>
+        </div>
+    </footer>
+</main>
+
+@code {
+    private IReadOnlyList<StatItem> Stats => new StatItem[]
+    {
+        new StatItem("分数", _game.Score),
+        new StatItem("金币", _game.Coins),
+        new StatItem("生命", _game.Lives),
+        new StatItem("关卡", $"{_game.LevelIndex + 1}/{PlatformerGame.LevelCount}")
+    };
+
+    private string FormatBest => _game.BestSeconds == 0 ? "—" : FormatTime(_game.BestSeconds);
+
+    private static string FormatTime(int seconds)
+    {
+        int minutes = seconds / 60;
+        int rest = seconds % 60;
+        return $"{minutes}:{rest:00}";
+    }
+
+    private readonly PlatformerGame _game = new();
+
+    private ElementReference _canvasRef;
+    private IJSObjectReference? _module;
+    private DotNetObjectReference<PlatformerPage>? _selfReference;
+
+    private double _lastTimestamp;
+    private double _accumulator;
+    private bool _isNewBest;
+    private bool _initialized;
+
+    private int _hudScore = -1;
+    private int _hudCoins = -1;
+    private int _hudLives = -1;
+    private int _hudLevel = -1;
+    private int _hudStomps = -1;
+    private PlatformerStatus _hudStatus = (PlatformerStatus)(-1);
+
+    protected override async Task OnAfterRenderAsync(bool firstRender)
+    {
+        if (!firstRender || _initialized)
+        {
+            return;
+        }
+
+        _initialized = true;
+        _selfReference = DotNetObjectReference.Create(this);
+
+        try
+        {
+            _module = await JS.InvokeAsync<IJSObjectReference>("import", "./js/platformer.js");
+            int best = await _module.InvokeAsync<int>("loadBest");
+            _game.SetBestTime(best);
+            await _module.InvokeVoidAsync("init", _canvasRef, _selfReference);
+        }
+        catch (JSException)
+        {
+            // 渲染脚本加载失败时保持界面可用。
+        }
+
+        SyncHud();
+    }
+
+    [JSInvokable]
+    public object OnFrame(double timestamp)
+    {
+        double delta = _lastTimestamp > 0 && timestamp > _lastTimestamp ? timestamp - _lastTimestamp : 0;
+        _lastTimestamp = timestamp;
+
+        if (_game.Status == PlatformerStatus.Running)
+        {
+            _accumulator += Math.Min(delta, 100);
+
+            int guard = 0;
+            while (_accumulator >= 16.6667 && _game.Status == PlatformerStatus.Running && guard < 8)
+            {
+                _accumulator -= 16.6667;
+                _game.Update(PlatformerGame.StepSeconds);
+                guard++;
+            }
+        }
+        else
+        {
+            _accumulator = 0;
+        }
+
+        SyncHud();
+        return BuildFrame(timestamp);
+    }
+
+    [JSInvokable]
+    public void OnCommand(string command)
+    {
+        switch (command)
+        {
+            case "left":
+                Hold(-1);
+                break;
+            case "right":
+                Hold(1);
+                break;
+            case "stop":
+                Release();
+                break;
+            case "jump":
+                JumpDown();
+                break;
+            case "release-jump":
+                JumpUp();
+                break;
+            case "pause":
+                TogglePause();
+                break;
+            case "start":
+            case "restart":
+                StartGame();
+                break;
+            case "auto-pause":
+                if (_game.Status == PlatformerStatus.Running)
+                {
+                    TogglePause();
+                }
+
+                break;
+        }
+    }
+
+    private void StartGame()
+    {
+        _game.Start();
+        _isNewBest = false;
+        _accumulator = 0;
+        SyncHud();
+    }
+
+    private void Hold(int direction)
+    {
+        if (_game.Status == PlatformerStatus.Ready || _game.Status == PlatformerStatus.Over)
+        {
+            StartGame();
+        }
+
+        _game.SetMoveInput(direction);
+    }
+
+    private void Release()
+    {
+        _game.SetMoveInput(0);
+    }
+
+    private void JumpDown()
+    {
+        if (_game.Status == PlatformerStatus.Ready || _game.Status == PlatformerStatus.Over)
+        {
+            StartGame();
+        }
+
+        _game.Jump();
+    }
+
+    private void JumpUp() => _game.ReleaseJump();
+
+    private void TogglePause()
+    {
+        if (_game.Status == PlatformerStatus.Ready || _game.Status == PlatformerStatus.Over)
+        {
+            StartGame();
+            return;
+        }
+
+        _game.TogglePause();
+        _accumulator = 0;
+        SyncHud();
+    }
+
+    private object BuildFrame(double timestamp)
+    {
+        var platforms = new List<object>(_game.Platforms.Count);
+        foreach (Platform solid in _game.Platforms)
+        {
+            platforms.Add(new
+            {
+                x = Math.Round(solid.X, 1),
+                y = Math.Round(solid.Y, 1),
+                w = Math.Round(solid.W, 1),
+                h = Math.Round(solid.H, 1)
+            });
+        }
+
+        var coins = new List<object>();
+        foreach (Coin coin in _game.LevelCoins)
+        {
+            if (!coin.Taken)
+            {
+                coins.Add(new { x = Math.Round(coin.X, 1), y = Math.Round(coin.Y, 1) });
+            }
+        }
+
+        var enemies = new List<object>();
+        foreach (Walker enemy in _game.Enemies)
+        {
+            if (enemy.Alive)
+            {
+                enemies.Add(new
+                {
+                    x = Math.Round(enemy.X, 1),
+                    y = Math.Round(enemy.Y, 1),
+                    w = enemy.W,
+                    h = enemy.H,
+                    dir = enemy.Direction
+                });
+            }
+        }
+
+        return new
+        {
+            width = PlatformerGame.ViewWidth,
+            height = PlatformerGame.ViewHeight,
+            status = _game.Status.ToString().ToLowerInvariant(),
+            result = _game.Result.ToString().ToLowerInvariant(),
+            level = _game.LevelIndex,
+            levelName = _game.LevelName,
+            levelWidth = _game.LevelWidth,
+            goalX = _game.GoalX,
+            cameraX = Math.Round(_game.CameraX, 1),
+            lives = _game.Lives,
+            coinCount = _game.Coins,
+            score = _game.Score,
+            time = timestamp,
+            player = new
+            {
+                x = Math.Round(_game.PlayerX, 1),
+                y = Math.Round(_game.PlayerY, 1),
+                vx = Math.Round(_game.PlayerVX, 1),
+                vy = Math.Round(_game.PlayerVY, 1),
+                facing = _game.Facing,
+                grounded = _game.Grounded,
+                invulnerable = _game.IsInvulnerable,
+                w = PlatformerGame.PlayerWidth,
+                h = PlatformerGame.PlayerHeight
+            },
+            platforms,
+            coins,
+            enemies
+        };
+    }
+
+    private void SyncHud()
+    {
+        if (_hudScore == _game.Score
+            && _hudCoins == _game.Coins
+            && _hudLives == _game.Lives
+            && _hudLevel == _game.LevelIndex
+            && _hudStomps == _game.Stomps
+            && _hudStatus == _game.Status)
+        {
+            return;
+        }
+
+        if (_hudCoins >= 0 && _game.Coins > _hudCoins)
+        {
+            PlaySound("coin");
+        }
+
+        if (_hudLives >= 0 && _game.Lives < _hudLives)
+        {
+            PlaySound("hurt");
+        }
+
+        if (_hudStomps >= 0 && _game.Stomps > _hudStomps)
+        {
+            PlaySound("stomp");
+        }
+
+        if (_hudLevel >= 0 && _game.LevelIndex > _hudLevel)
+        {
+            PlaySound("level");
+        }
+
+        if (_hudStatus != _game.Status)
+        {
+            if (_game.Status == PlatformerStatus.Over)
+            {
+                _isNewBest = _game.Result == PlatformerResult.Win
+                    && (_game.BestSeconds == 0 || _game.TimeSeconds <= _game.BestSeconds);
+                PlaySound(_game.Result == PlatformerResult.Win ? "win" : "over");
+                _ = PersistBestAsync();
+            }
+        }
+
+        _hudScore = _game.Score;
+        _hudCoins = _game.Coins;
+        _hudLives = _game.Lives;
+        _hudLevel = _game.LevelIndex;
+        _hudStomps = _game.Stomps;
+        _hudStatus = _game.Status;
+
+        StateHasChanged();
+    }
+
+    private void PlaySound(string kind)
+    {
+        IJSObjectReference? module = _module;
+        if (module is null)
+        {
+            return;
+        }
+
+        _ = InvokeSoundAsync(module, kind);
+    }
+
+    private static async Task InvokeSoundAsync(IJSObjectReference module, string kind)
+    {
+        try
+        {
+            await module.InvokeVoidAsync("playSound", kind);
+        }
+        catch (JSDisconnectedException)
+        {
+            // 页面已卸载，忽略。
+        }
+    }
+
+    private async Task PersistBestAsync()
+    {
+        IJSObjectReference? module = _module;
+        if (module is null)
+        {
+            return;
+        }
+
+        try
+        {
+            await module.InvokeVoidAsync("saveBest", _game.BestSeconds);
+        }
+        catch (JSDisconnectedException)
+        {
+            // 页面已卸载，忽略。
+        }
+    }
+
+    public async ValueTask DisposeAsync()
+    {
+        IJSObjectReference? module = _module;
+        _module = null;
+
+        if (module is not null)
+        {
+            try
+            {
+                await module.InvokeVoidAsync("dispose");
+                await module.DisposeAsync();
+            }
+            catch (JSDisconnectedException)
+            {
+                // 页面已卸载，忽略。
+            }
+        }
+
+        _selfReference?.Dispose();
+    }
+}
