@@ -1,0 +1,288 @@
+@using NetGame.Peg.Game
+@inject IJSRuntime JS
+@implements IAsyncDisposable
+
+<PageTitle>霓虹孔明棋 · C# 11 + WebAssembly</PageTitle>
+
+<main class="game">
+    <GameHeader Title="霓虹孔明棋" Stats="Stats" />
+
+    <section class="board">
+        <canvas class="board-canvas" @ref="_canvasRef"></canvas>
+
+        @if (_game.Status == PegStatus.Ready)
+        {
+            <GameOverlay Title="霓虹孔明棋" ButtonText="开始游戏" OnAction="StartGame">
+            中心留空，棋子跳过相邻的一枚落到空格上，被跳过的棋子拿走 · 无路可走时结算 · 只剩中心一子为完美通关
+            </GameOverlay>
+        }
+        else if (_game.Status == PegStatus.Over)
+        {
+            <GameOverlay Title="@ResultTitle" IsOver="true" ButtonText="再来一局" OnAction="StartGame">
+            剩余 <strong>@_game.PegsLeft</strong> 子 · 走了 <strong>@_game.Moves</strong> 步 · 最少纪录 <strong>@BestText</strong>
+                @if (_isNewRecord)
+                {
+                    <span class="record">刷新纪录！</span>
+                }
+            </GameOverlay>
+        }
+    </section>
+
+    <footer class="game-footer">
+        <p class="hint">点棋子选中 · 点发光空位跳过去 · U / Z 撤销 · R 重开</p>
+        <div class="pad">
+            <button type="button" class="pad-key" @onclick="Undo">撤销</button>
+            <button type="button" class="pad-key pad-restart" @onclick="StartGame">重开</button>
+        </div>
+    </footer>
+</main>
+
+@code {
+    private IReadOnlyList<StatItem> Stats => new StatItem[]
+    {
+        new StatItem("剩余棋", _game.PegsLeft),
+        new StatItem("步数", _game.Moves),
+        new StatItem("最少纪录", BestText)
+    };
+
+    private string BestText => _game.BestPegs == 0 ? "—" : _game.BestPegs.ToString();
+
+    private string ResultTitle => _game.Perfect ? "完美通关" : "本局结束";
+
+    private readonly PegGame _game = new();
+
+    private ElementReference _canvasRef;
+    private IJSObjectReference? _module;
+    private DotNetObjectReference<PegPage>? _selfReference;
+
+    private bool _isNewRecord;
+    private bool _initialized;
+    private double _lastTimestamp;
+
+    private int _hudPegs = -1;
+    private int _hudMoves = -1;
+    private int _hudBest = -1;
+    private PegStatus _hudStatus = (PegStatus)(-1);
+
+    protected override async Task OnAfterRenderAsync(bool firstRender)
+    {
+        if (!firstRender || _initialized)
+        {
+            return;
+        }
+
+        _initialized = true;
+        _selfReference = DotNetObjectReference.Create(this);
+
+        try
+        {
+            _module = await JS.InvokeAsync<IJSObjectReference>("import", "./js/peg.js");
+
+            int best = await _module.InvokeAsync<int>("loadBest");
+            _game.SetBest(best);
+
+            await _module.InvokeVoidAsync("init", _canvasRef, _selfReference);
+        }
+        catch (JSException)
+        {
+            // 渲染脚本加载失败时保持界面可用。
+        }
+
+        SyncHud();
+    }
+
+    [JSInvokable]
+    public object OnFrame(double timestamp)
+    {
+        _lastTimestamp = timestamp;
+        SyncHud();
+        return BuildFrame(timestamp);
+    }
+
+    [JSInvokable]
+    public void OnCommand(string command)
+    {
+        if (command.StartsWith("tap:", StringComparison.Ordinal))
+        {
+            if (int.TryParse(command.Substring(4), out int index))
+            {
+                Tap(index);
+            }
+
+            return;
+        }
+
+        switch (command)
+        {
+            case "undo":
+                Undo();
+                break;
+            case "start":
+            case "restart":
+                StartGame();
+                break;
+            case "auto-pause":
+                break;
+        }
+    }
+
+    private void StartGame()
+    {
+        _game.Start();
+        _isNewRecord = false;
+        PlaySound("start");
+        SyncHud();
+    }
+
+    private void Tap(int index)
+    {
+        if (_game.Status == PegStatus.Ready)
+        {
+            StartGame();
+            return;
+        }
+
+        if (_game.Status != PegStatus.Running)
+        {
+            return;
+        }
+
+        TapOutcome outcome = _game.Tap(index);
+        switch (outcome)
+        {
+            case TapOutcome.Illegal:
+                PlaySound("illegal");
+                return;
+            case TapOutcome.Selected:
+                PlaySound("select");
+                break;
+            case TapOutcome.Moved:
+                PlaySound("jump");
+                break;
+            case TapOutcome.Finished:
+                FinishGame();
+                break;
+        }
+
+        SyncHud();
+    }
+
+    private void FinishGame()
+    {
+        PlaySound(_game.Perfect ? "perfect" : "over");
+        _isNewRecord = _game.IsNewRecord;
+        _ = PersistBestAsync();
+        SyncHud();
+    }
+
+    private void Undo()
+    {
+        if (_game.Undo())
+        {
+            PlaySound("select");
+            SyncHud();
+        }
+    }
+
+    private object BuildFrame(double timestamp)
+    {
+        var pegs = new int[PegGame.CellCount];
+        for (int i = 0; i < pegs.Length; i++)
+        {
+            pegs[i] = _game.At(i);
+        }
+
+        return new
+        {
+            size = PegGame.Size,
+            status = _game.Status.ToString().ToLowerInvariant(),
+            selected = _game.Selected,
+            legal = _game.LegalTargets(),
+            lastFrom = _game.LastFrom,
+            lastTo = _game.LastTo,
+            perfect = _game.Perfect,
+            time = timestamp,
+            pegs
+        };
+    }
+
+    private void SyncHud()
+    {
+        if (_hudPegs == _game.PegsLeft
+            && _hudMoves == _game.Moves
+            && _hudBest == _game.BestPegs
+            && _hudStatus == _game.Status)
+        {
+            return;
+        }
+
+        _hudPegs = _game.PegsLeft;
+        _hudMoves = _game.Moves;
+        _hudBest = _game.BestPegs;
+        _hudStatus = _game.Status;
+
+        StateHasChanged();
+    }
+
+    private void PlaySound(string kind)
+    {
+        IJSObjectReference? module = _module;
+        if (module is null)
+        {
+            return;
+        }
+
+        _ = InvokeSoundAsync(module, kind);
+    }
+
+    private static async Task InvokeSoundAsync(IJSObjectReference module, string kind)
+    {
+        try
+        {
+            await module.InvokeVoidAsync("playSound", kind);
+        }
+        catch (JSDisconnectedException)
+        {
+            // 页面已卸载，忽略。
+        }
+    }
+
+    private async Task PersistBestAsync()
+    {
+        IJSObjectReference? module = _module;
+        if (module is null)
+        {
+            return;
+        }
+
+        try
+        {
+            await module.InvokeVoidAsync("saveBest", _game.BestPegs);
+        }
+        catch (JSDisconnectedException)
+        {
+            // 页面已卸载，忽略。
+        }
+    }
+
+    public async ValueTask DisposeAsync()
+    {
+        IJSObjectReference? module = _module;
+        _module = null;
+
+        if (module is not null)
+        {
+            try
+            {
+                await module.InvokeVoidAsync("dispose");
+                await module.DisposeAsync();
+            }
+            catch (JSDisconnectedException)
+            {
+                // 页面已卸载，忽略。
+            }
+        }
+
+        _selfReference?.Dispose();
+    }
+}

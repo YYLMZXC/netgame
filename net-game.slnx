@@ -26,6 +26,7 @@
     <Project Path="src/NetGame.Tank/NetGame.Tank.csproj" />
     <Project Path="src/NetGame.Snake/NetGame.Snake.csproj" />
     <Project Path="src/NetGame.Sudoku/NetGame.Sudoku.csproj" />
+    <Project Path="src/NetGame.Peg/NetGame.Peg.csproj" />
     <Project Path="src/NetGame.Tetris/NetGame.Tetris.csproj" />
   </Folder>
 </Solution>
