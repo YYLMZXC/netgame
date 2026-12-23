@@ -1,0 +1,245 @@
+@using NetGame.Typing.Game
+@inject IJSRuntime JS
+@implements IAsyncDisposable
+
+<PageTitle>霓虹打字测试 · C# 11 + WebAssembly</PageTitle>
+
+<main class="game">
+    <GameHeader Title="霓虹打字测试" Stats="Stats" />
+
+    <section class="board">
+        <canvas class="board-canvas" @ref="_canvasRef"></canvas>
+
+        @if (_game.Status == TypingStatus.Ready)
+        {
+            <GameOverlay Title="霓虹打字测试" ButtonText="开始测试" OnAction="StartGame">
+            三十秒内尽快敲完屏幕上的单词 · 敲错会断连击并计入错误 · 每敲对一个词得一分，最终按词数与速度结算
+            </GameOverlay>
+        }
+        else if (_game.Status == TypingStatus.Over)
+        {
+            <GameOverlay Title="时间到" IsOver="true" ButtonText="再测一次" OnAction="StartGame">
+                敲对 <strong>@_game.WordsTyped</strong> 个词 · 约 <strong>@_game.Wpm</strong> 词/分 · 最佳 <strong>@_game.BestWords</strong>
+                @if (_game.IsNewBest)
+                {
+                    <span class="record">刷新纪录！</span>
+                }
+            </GameOverlay>
+        }
+    </section>
+
+    <footer class="game-footer">
+        <p class="hint">直接敲字母 · Backspace 退格 · Esc 重开 · 敲对最后一个字母自动换词</p>
+        <div class="pad">
+            <button type="button" class="pad-key" disabled="@(_game.Status == TypingStatus.Ready)" @onclick="StartGame">重新开始</button>
+        </div>
+    </footer>
+</main>
+
+@code {
+    private IReadOnlyList<StatItem> Stats => new StatItem[]
+    {
+        new StatItem("词数", _game.WordsTyped),
+        new StatItem("最佳", _game.BestWords),
+        new StatItem("连击", _game.Combo)
+    };
+
+    private readonly TypingGame _game = new();
+
+    private ElementReference _canvasRef;
+    private IJSObjectReference? _module;
+    private DotNetObjectReference<TypingPage>? _selfReference;
+
+    private bool _initialized;
+    private double _lastTimestamp = -1;
+
+    private int _hudWords = -1;
+    private int _hudBest = -1;
+    private int _hudCombo = -1;
+    private TypingStatus _hudStatus = (TypingStatus)(-1);
+    private string _hudInput = string.Empty;
+
+    protected override async Task OnAfterRenderAsync(bool firstRender)
+    {
+        if (!firstRender || _initialized)
+        {
+            return;
+        }
+
+        _initialized = true;
+        _selfReference = DotNetObjectReference.Create(this);
+
+        try
+        {
+            _module = await JS.InvokeAsync<IJSObjectReference>("import", "./js/typing.js");
+            int saved = await _module.InvokeAsync<int>("loadBest");
+            _game.SetBest(saved);
+            await _module.InvokeVoidAsync("init", _canvasRef, _selfReference);
+        }
+        catch (JSException)
+        {
+            // 渲染脚本加载失败时保持界面可用。
+        }
+
+        SyncHud();
+    }
+
+    [JSInvokable]
+    public object OnFrame(double timestamp)
+    {
+        if (_lastTimestamp > 0)
+        {
+            double dt = Math.Clamp((timestamp - _lastTimestamp) / 1000, 0, 0.1);
+            _game.Update(dt);
+        }
+
+        _lastTimestamp = timestamp;
+        SyncHud();
+
+        return new
+        {
+            status = _game.Status.ToString().ToLowerInvariant(),
+            word = _game.CurrentWord,
+            input = _game.Input,
+            words = _game.WordsTyped,
+            errors = _game.Errors,
+            combo = _game.Combo,
+            bestCombo = _game.BestCombo,
+            remaining = _game.Remaining,
+            duration = TypingGame.Duration,
+            wpm = _game.Wpm,
+            best = _game.BestWords,
+            time = timestamp
+        };
+    }
+
+    [JSInvokable]
+    public void OnCommand(string command)
+    {
+        if (command.StartsWith("key:", StringComparison.Ordinal) && command.Length == 5)
+        {
+            if (_game.TypeLetter(command[4]))
+            {
+                PlaySound("type");
+            }
+            else
+            {
+                PlaySound("error");
+            }
+
+            StateHasChanged();
+            return;
+        }
+
+        switch (command)
+        {
+            case "back":
+                if (_game.Backspace())
+                {
+                    PlaySound("back");
+                }
+
+                StateHasChanged();
+                break;
+            case "start":
+            case "restart":
+                StartGame();
+                StateHasChanged();
+                break;
+        }
+    }
+
+    private void StartGame()
+    {
+        _game.Start();
+        PlaySound("start");
+        SyncHud();
+    }
+
+    private void SyncHud()
+    {
+        if (_hudWords == _game.WordsTyped
+            && _hudBest == _game.BestWords
+            && _hudCombo == _game.Combo
+            && _hudStatus == _game.Status
+            && _hudInput == _game.Input)
+        {
+            return;
+        }
+
+        _hudWords = _game.WordsTyped;
+        _hudBest = _game.BestWords;
+        _hudCombo = _game.Combo;
+        _hudStatus = _game.Status;
+        _hudInput = _game.Input;
+
+        if (_game.Status == TypingStatus.Over)
+        {
+            _ = PersistBestAsync();
+        }
+
+        StateHasChanged();
+    }
+
+    private void PlaySound(string kind)
+    {
+        IJSObjectReference? module = _module;
+        if (module is null)
+        {
+            return;
+        }
+
+        _ = InvokeSoundAsync(module, kind);
+    }
+
+    private static async Task InvokeSoundAsync(IJSObjectReference module, string kind)
+    {
+        try
+        {
+            await module.InvokeVoidAsync("playSound", kind);
+        }
+        catch (JSDisconnectedException)
+        {
+            // 页面已卸载，忽略。
+        }
+    }
+
+    private async Task PersistBestAsync()
+    {
+        IJSObjectReference? module = _module;
+        if (module is null)
+        {
+            return;
+        }
+
+        try
+        {
+            await module.InvokeVoidAsync("saveBest", _game.BestWords);
+        }
+        catch (JSDisconnectedException)
+        {
+            // 页面已卸载，忽略。
+        }
+    }
+
+    public async ValueTask DisposeAsync()
+    {
+        IJSObjectReference? module = _module;
+        _module = null;
+
+        if (module is not null)
+        {
+            try
+            {
+                await module.InvokeVoidAsync("dispose");
+                await module.DisposeAsync();
+            }
+            catch (JSDisconnectedException)
+            {
+                // 页面已卸载，忽略。
+            }
+        }
+
+        _selfReference?.Dispose();
+    }
+}
