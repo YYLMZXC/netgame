@@ -73,5 +73,8 @@
     <Project Path="src/NetGame.Flood/NetGame.Flood.csproj" />
     <Project Path="src/NetGame.QuickMath/NetGame.QuickMath.csproj" />
     <Project Path="src/NetGame.OddTile/NetGame.OddTile.csproj" />
+    <Project Path="src/NetGame.MiniGolf/NetGame.MiniGolf.csproj" />
+    <Project Path="src/NetGame.NeonBeat/NetGame.NeonBeat.csproj" />
+    <Project Path="src/NetGame.LaserMaze/NetGame.LaserMaze.csproj" />
   </Folder>
 </Solution>

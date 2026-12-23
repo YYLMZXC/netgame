@@ -1,0 +1,286 @@
+@using NetGame.NeonBeat.Game
+@inject IJSRuntime JS
+@implements IAsyncDisposable
+
+<PageTitle>霓虹节拍 · C# 11 + WebAssembly</PageTitle>
+
+<main class="game">
+    <GameHeader Title="霓虹节拍" Stats="Stats" />
+
+    <section class="board">
+        <canvas class="board-canvas" @ref="_canvasRef"></canvas>
+
+        @if (_game.Status == NeonBeatStatus.Ready)
+        {
+            <GameOverlay Title="霓虹节拍" ButtonText="开始演奏" OnAction="StartGame">
+                四轨音符落向判定线 · D F J K 或 1–4 击打对应轨道 · 越接近判定线分数越高 · 连击有加成
+            </GameOverlay>
+        }
+        else if (_game.Status == NeonBeatStatus.Over)
+        {
+            <GameOverlay Title="演奏结束" IsOver="true" ButtonText="再跳一曲" OnAction="StartGame">
+                得分 <strong>@_game.Score</strong> · 最高连击 <strong>@_game.MaxCombo</strong> · 最佳 <strong>@FormatBest</strong><br />
+                完美 @_game.PerfectCount · 优秀 @_game.GreatCount · 不错 @_game.GoodCount · 漏掉 @_game.MissedCount
+                @if (_game.IsNewBest)
+                {
+                    <span class="record">刷新纪录！</span>
+                }
+            </GameOverlay>
+        }
+    </section>
+
+    <footer class="game-footer">
+        <p class="hint">D F J K 或 1 2 3 4 击打对应轨道 · 也可点击轨道 · 空格 / Enter 开始 · R / Esc 重开</p>
+        <div class="pad">
+            <button type="button" class="pad-key pad-restart" @onclick="StartGame">重新开始</button>
+        </div>
+    </footer>
+</main>
+
+@code {
+    private IReadOnlyList<StatItem> Stats => new StatItem[]
+    {
+        new StatItem("分数", _game.Score),
+        new StatItem("连击", _game.Combo),
+        new StatItem("进度", $"{_game.Progress * 100:0}%"),
+        new StatItem("最佳", FormatBest)
+    };
+
+    private string FormatBest => _game.Best == 0 ? "—" : $"{_game.Best}";
+
+    private readonly NeonBeatGame _game = new();
+
+    private ElementReference _canvasRef;
+    private IJSObjectReference? _module;
+    private DotNetObjectReference<NeonBeatPage>? _selfReference;
+
+    private bool _initialized;
+    private double _lastTimestamp;
+    private int _lastPersistedBest;
+
+    private int _hudScore = -1;
+    private int _hudCombo = -1;
+    private int _hudProgress = -1;
+    private int _hudBest = -1;
+    private NeonBeatStatus _hudStatus = (NeonBeatStatus)(-1);
+
+    protected override async Task OnAfterRenderAsync(bool firstRender)
+    {
+        if (!firstRender || _initialized)
+        {
+            return;
+        }
+
+        _initialized = true;
+        _selfReference = DotNetObjectReference.Create(this);
+
+        try
+        {
+            _module = await JS.InvokeAsync<IJSObjectReference>("import", "./js/neonbeat.js");
+            int saved = await _module.InvokeAsync<int>("loadBest");
+            _game.SetBest(saved);
+            _lastPersistedBest = saved;
+            await _module.InvokeVoidAsync("init", _canvasRef, _selfReference);
+        }
+        catch (JSException)
+        {
+            // 渲染脚本加载失败时保持界面可用。
+        }
+
+        SyncHud();
+    }
+
+    [JSInvokable]
+    public object OnFrame(double timestamp)
+    {
+        if (_lastTimestamp > 0)
+        {
+            float dt = (float)Math.Clamp((timestamp - _lastTimestamp) / 1000.0, 0, 0.05);
+            _game.Update(dt);
+        }
+
+        _lastTimestamp = timestamp;
+        SyncHud();
+        PersistBestIfIncreased();
+        return BuildFrame(timestamp);
+    }
+
+    [JSInvokable]
+    public object OnTap(int lane)
+    {
+        if (_game.Status == NeonBeatStatus.Playing)
+        {
+            BeatJudge judge = _game.Tap(lane);
+            PlaySound(judge switch
+            {
+                BeatJudge.Perfect => "perfect",
+                BeatJudge.Great => "great",
+                BeatJudge.Good => "good",
+                _ => "empty"
+            });
+            SyncHud();
+            PersistBestIfIncreased();
+        }
+
+        return BuildFrame(_lastTimestamp);
+    }
+
+    [JSInvokable]
+    public void OnCommand(string command)
+    {
+        if (command.StartsWith("tap:", StringComparison.Ordinal)
+            && int.TryParse(command.Substring(4), out int lane))
+        {
+            _ = OnTap(lane);
+            return;
+        }
+
+        switch (command)
+        {
+            case "start":
+            case "restart":
+                StartGame();
+                StateHasChanged();
+                break;
+        }
+    }
+
+    private object BuildFrame(double timestamp)
+    {
+        var notes = new List<object>();
+        foreach (BeatNote note in _game.Notes)
+        {
+            if (note.State == NoteState.Pending
+                && note.HitTime >= _game.Time - NeonBeatGame.GoodWindow
+                && note.HitTime <= _game.Time + NeonBeatGame.ApproachTime)
+            {
+                notes.Add(new { time = note.HitTime, lane = note.Lane });
+            }
+        }
+
+        return new
+        {
+            status = _game.Status.ToString().ToLowerInvariant(),
+            time = _game.Time,
+            duration = _game.Duration,
+            progress = _game.Progress,
+            score = _game.Score,
+            combo = _game.Combo,
+            maxCombo = _game.MaxCombo,
+            best = _game.Best,
+            isNewBest = _game.IsNewBest,
+            notes,
+            judge = _game.LastJudge.ToString().ToLowerInvariant(),
+            judgeSerial = _game.JudgeSerial,
+            lastLane = _game.LastLane,
+            lastDelta = _game.LastDelta,
+            perfect = _game.PerfectCount,
+            great = _game.GreatCount,
+            good = _game.GoodCount,
+            missed = _game.MissedCount,
+            total = _game.TotalNotes,
+            frameTime = timestamp
+        };
+    }
+
+    private void StartGame()
+    {
+        _game.Start();
+        _lastTimestamp = 0;
+        PlaySound("start");
+        SyncHud();
+    }
+
+    private void PersistBestIfIncreased()
+    {
+        if (_game.Best <= _lastPersistedBest)
+        {
+            return;
+        }
+
+        _lastPersistedBest = _game.Best;
+        _ = PersistBestAsync();
+    }
+
+    private void SyncHud()
+    {
+        int progress = (int)Math.Round(_game.Progress * 100f);
+        if (_hudScore == _game.Score
+            && _hudCombo == _game.Combo
+            && _hudProgress == progress
+            && _hudBest == _game.Best
+            && _hudStatus == _game.Status)
+        {
+            return;
+        }
+
+        _hudScore = _game.Score;
+        _hudCombo = _game.Combo;
+        _hudProgress = progress;
+        _hudBest = _game.Best;
+        _hudStatus = _game.Status;
+        StateHasChanged();
+    }
+
+    private void PlaySound(string kind)
+    {
+        IJSObjectReference? module = _module;
+        if (module is null)
+        {
+            return;
+        }
+
+        _ = InvokeSoundAsync(module, kind);
+    }
+
+    private static async Task InvokeSoundAsync(IJSObjectReference module, string kind)
+    {
+        try
+        {
+            await module.InvokeVoidAsync("playSound", kind);
+        }
+        catch (JSDisconnectedException)
+        {
+            // 页面已卸载，忽略。
+        }
+    }
+
+    private async Task PersistBestAsync()
+    {
+        IJSObjectReference? module = _module;
+        if (module is null)
+        {
+            return;
+        }
+
+        try
+        {
+            await module.InvokeVoidAsync("saveBest", _game.Best);
+        }
+        catch (JSDisconnectedException)
+        {
+            // 页面已卸载，忽略。
+        }
+    }
+
+    public async ValueTask DisposeAsync()
+    {
+        IJSObjectReference? module = _module;
+        _module = null;
+
+        if (module is not null)
+        {
+            try
+            {
+                await module.InvokeVoidAsync("dispose");
+                await module.DisposeAsync();
+            }
+            catch (JSDisconnectedException)
+            {
+                // 页面已卸载，忽略。
+            }
+        }
+
+        _selfReference?.Dispose();
+    }
+}

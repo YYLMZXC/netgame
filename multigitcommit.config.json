@@ -1,6 +1,7 @@
 {
   "RemoteUrls": [
-    "https://cnb.cool/YYLMZXC/netgame"
+    "https://cnb.cool/YYLMZXC/netgame",
+    "https://github.com/YYLMZXC/netgame"
   ],
   "CheckAddAll": true,
   "CheckPushTags": false,

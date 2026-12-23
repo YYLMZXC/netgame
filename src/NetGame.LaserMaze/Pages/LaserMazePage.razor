@@ -1,0 +1,286 @@
+@using System.Globalization
+@using NetGame.LaserMaze.Game
+@inject IJSRuntime JS
+@implements IAsyncDisposable
+
+<PageTitle>霓虹激光 · C# 11 + WebAssembly</PageTitle>
+
+<main class="game">
+    <GameHeader Title="霓虹激光" Stats="Stats" />
+
+    <section class="board">
+        <canvas class="board-canvas" @ref="_canvasRef"></canvas>
+
+        @if (_game.Status == LaserStatus.Ready)
+        {
+            <GameOverlay Title="霓虹激光" ButtonText="开始解谜" OnAction="StartGame">
+                点击镜子在 / 与 \ 之间旋转 · 改变激光路径，让光束照到目标 · 四关 · 步数越少越好
+            </GameOverlay>
+        }
+        else if (_game.Status == LaserStatus.LevelClear)
+        {
+            <GameOverlay Title="@($"第 {_game.LevelIndex + 1} 关完成")" ButtonText="下一关" OnAction="NextLevel">
+                本关用了 <strong>@_game.Moves</strong> 步 · 累计 <strong>@_game.TotalMoves</strong> 步
+            </GameOverlay>
+        }
+        else if (_game.Status == LaserStatus.Over)
+        {
+            <GameOverlay Title="全部通关" IsOver="true" ButtonText="再玩一次" OnAction="StartGame">
+                总步数 <strong>@_game.TotalMoves</strong> · 最佳 <strong>@FormatBest</strong>
+                @if (_game.IsNewBest)
+                {
+                    <span class="record">刷新纪录！</span>
+                }
+            </GameOverlay>
+        }
+    </section>
+
+    <footer class="game-footer">
+        <p class="hint">点击镜子在 / 与 \ 之间旋转 · 让光束照到目标 · Enter 开始 / 下一关 · R / Esc 重开</p>
+        <div class="pad">
+            <button type="button" class="pad-key pad-restart" @onclick="StartGame">重新开始</button>
+        </div>
+    </footer>
+</main>
+
+@code {
+    private IReadOnlyList<StatItem> Stats => new StatItem[]
+    {
+        new StatItem("关卡", $"{_game.LevelIndex + 1}/{_game.TotalLevels}"),
+        new StatItem("本关步数", _game.Moves),
+        new StatItem("总步数", _game.TotalMoves),
+        new StatItem("最佳", FormatBest)
+    };
+
+    private string FormatBest => _game.Best == 0 ? "—" : $"{_game.Best} 步";
+
+    private readonly LaserMazeGame _game = new();
+
+    private ElementReference _canvasRef;
+    private IJSObjectReference? _module;
+    private DotNetObjectReference<LaserMazePage>? _selfReference;
+
+    private bool _initialized;
+    private int _lastPersistedBest;
+
+    private int _hudLevel = -1;
+    private int _hudMoves = -1;
+    private int _hudTotal = -1;
+    private int _hudBest = -1;
+    private LaserStatus _hudStatus = (LaserStatus)(-1);
+
+    protected override async Task OnAfterRenderAsync(bool firstRender)
+    {
+        if (!firstRender || _initialized)
+        {
+            return;
+        }
+
+        _initialized = true;
+        _selfReference = DotNetObjectReference.Create(this);
+
+        try
+        {
+            _module = await JS.InvokeAsync<IJSObjectReference>("import", "./js/lasermaze.js");
+            int saved = await _module.InvokeAsync<int>("loadBest");
+            _game.SetBest(saved);
+            _lastPersistedBest = saved;
+            await _module.InvokeVoidAsync("init", _canvasRef, _selfReference);
+        }
+        catch (JSException)
+        {
+            // 渲染脚本加载失败时保持界面可用。
+        }
+
+        SyncHud();
+    }
+
+    [JSInvokable]
+    public object OnFrame(double timestamp)
+    {
+        SyncHud();
+        return BuildFrame(timestamp);
+    }
+
+    [JSInvokable]
+    public void OnCommand(string command)
+    {
+        if (command.StartsWith("toggle:", StringComparison.Ordinal))
+        {
+            string[] parts = command.Substring(7).Split(':');
+            if (parts.Length == 2
+                && int.TryParse(parts[0], NumberStyles.Integer, CultureInfo.InvariantCulture, out int x)
+                && int.TryParse(parts[1], NumberStyles.Integer, CultureInfo.InvariantCulture, out int y))
+            {
+                LaserStatus before = _game.Status;
+                if (_game.ToggleMirror(x, y))
+                {
+                    PlaySound(_game.Status == before ? "rotate" : "win");
+                    PersistBestIfIncreased();
+                    SyncHud();
+                    StateHasChanged();
+                }
+            }
+
+            return;
+        }
+
+        switch (command)
+        {
+            case "start":
+            case "restart":
+                StartGame();
+                StateHasChanged();
+                break;
+            case "next":
+                NextLevel();
+                StateHasChanged();
+                break;
+        }
+    }
+
+    private object BuildFrame(double timestamp)
+    {
+        var mirrors = new List<object>(_game.Mirrors.Count);
+        foreach (MirrorState mirror in _game.Mirrors)
+        {
+            mirrors.Add(new { x = mirror.X, y = mirror.Y, slash = mirror.IsSlash });
+        }
+
+        var beam = new List<object>(_game.Beam.Count);
+        foreach (CellPoint point in _game.Beam)
+        {
+            beam.Add(new { x = point.X, y = point.Y });
+        }
+
+        return new
+        {
+            status = _game.Status.ToString().ToLowerInvariant(),
+            level = _game.LevelIndex,
+            levels = _game.TotalLevels,
+            moves = _game.Moves,
+            totalMoves = _game.TotalMoves,
+            best = _game.Best,
+            isNewBest = _game.IsNewBest,
+            grid = LaserMazeGame.GridSize,
+            emitterX = _game.EmitterX,
+            emitterY = _game.EmitterY,
+            direction = _game.EmitterDirection.ToString().ToLowerInvariant(),
+            targetX = _game.TargetX,
+            targetY = _game.TargetY,
+            targetHit = _game.TargetHit,
+            mirrors,
+            beam,
+            feedback = _game.Feedback,
+            frameTime = timestamp
+        };
+    }
+
+    private void StartGame()
+    {
+        _game.Start();
+        PlaySound("start");
+        SyncHud();
+    }
+
+    private void NextLevel()
+    {
+        if (_game.NextLevel())
+        {
+            PlaySound("start");
+            SyncHud();
+        }
+    }
+
+    private void PersistBestIfIncreased()
+    {
+        if (_game.Best <= _lastPersistedBest)
+        {
+            return;
+        }
+
+        _lastPersistedBest = _game.Best;
+        _ = PersistBestAsync();
+    }
+
+    private void SyncHud()
+    {
+        if (_hudLevel == _game.LevelIndex
+            && _hudMoves == _game.Moves
+            && _hudTotal == _game.TotalMoves
+            && _hudBest == _game.Best
+            && _hudStatus == _game.Status)
+        {
+            return;
+        }
+
+        _hudLevel = _game.LevelIndex;
+        _hudMoves = _game.Moves;
+        _hudTotal = _game.TotalMoves;
+        _hudBest = _game.Best;
+        _hudStatus = _game.Status;
+        StateHasChanged();
+    }
+
+    private void PlaySound(string kind)
+    {
+        IJSObjectReference? module = _module;
+        if (module is null)
+        {
+            return;
+        }
+
+        _ = InvokeSoundAsync(module, kind);
+    }
+
+    private static async Task InvokeSoundAsync(IJSObjectReference module, string kind)
+    {
+        try
+        {
+            await module.InvokeVoidAsync("playSound", kind);
+        }
+        catch (JSDisconnectedException)
+        {
+            // 页面已卸载，忽略。
+        }
+    }
+
+    private async Task PersistBestAsync()
+    {
+        IJSObjectReference? module = _module;
+        if (module is null)
+        {
+            return;
+        }
+
+        try
+        {
+            await module.InvokeVoidAsync("saveBest", _game.Best);
+        }
+        catch (JSDisconnectedException)
+        {
+            // 页面已卸载，忽略。
+        }
+    }
+
+    public async ValueTask DisposeAsync()
+    {
+        IJSObjectReference? module = _module;
+        _module = null;
+
+        if (module is not null)
+        {
+            try
+            {
+                await module.InvokeVoidAsync("dispose");
+                await module.DisposeAsync();
+            }
+            catch (JSDisconnectedException)
+            {
+                // 页面已卸载，忽略。
+            }
+        }
+
+        _selfReference?.Dispose();
+    }
+}

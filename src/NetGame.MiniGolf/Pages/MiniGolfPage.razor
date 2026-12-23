@@ -1,0 +1,297 @@
+@using System.Globalization
+@using NetGame.MiniGolf.Game
+@inject IJSRuntime JS
+@implements IAsyncDisposable
+
+<PageTitle>霓虹迷你高尔夫 · C# 11 + WebAssembly</PageTitle>
+
+<main class="game">
+    <GameHeader Title="霓虹迷你高尔夫" Stats="Stats" />
+
+    <section class="board">
+        <canvas class="board-canvas" @ref="_canvasRef"></canvas>
+
+        @if (_game.Status == MiniGolfStatus.Ready)
+        {
+            <GameOverlay Title="霓虹迷你高尔夫" ButtonText="开始开球" OnAction="StartGame">
+                按住画面拖动瞄准，松开击球 · 三个球洞标准杆 2 / 3 / 4 · 撞墙反弹，杆数越少越好
+            </GameOverlay>
+        }
+        else if (_game.Status == MiniGolfStatus.Over)
+        {
+            <GameOverlay Title="球场完成" IsOver="true" ButtonText="再打一轮" OnAction="StartGame">
+                总杆数 <strong>@_game.TotalStrokes</strong> · 标准杆 <strong>@MiniGolfGame.TotalPar</strong> · 最佳 <strong>@FormatBest</strong>
+                @if (_game.IsNewBest)
+                {
+                    <span class="record">刷新纪录！</span>
+                }
+            </GameOverlay>
+        }
+    </section>
+
+    <footer class="game-footer">
+        <p class="hint">按住拖动瞄准 · 松开击球 · 球滚动时不能再次击球 · R / Esc 重新开始</p>
+        <div class="pad">
+            <button type="button" class="pad-key pad-restart" @onclick="StartGame">重新开始</button>
+        </div>
+    </footer>
+</main>
+
+@code {
+    private IReadOnlyList<StatItem> Stats => new StatItem[]
+    {
+        new StatItem("球洞", $"{_game.HoleIndex + 1}/{_game.TotalHoles}"),
+        new StatItem("本洞", _game.HoleStrokes),
+        new StatItem("总杆", _game.TotalStrokes),
+        new StatItem("最佳", FormatBest)
+    };
+
+    private string FormatBest => _game.Best == 0 ? "—" : $"{_game.Best} 杆";
+
+    private readonly MiniGolfGame _game = new();
+
+    private ElementReference _canvasRef;
+    private IJSObjectReference? _module;
+    private DotNetObjectReference<MiniGolfPage>? _selfReference;
+
+    private bool _initialized;
+    private double _lastTimestamp = -1;
+    private int _lastPersistedBest;
+
+    private int _hudHole = -1;
+    private int _hudHoleStrokes = -1;
+    private int _hudTotal = -1;
+    private int _hudBest = -1;
+    private MiniGolfStatus _hudStatus = (MiniGolfStatus)(-1);
+
+    protected override async Task OnAfterRenderAsync(bool firstRender)
+    {
+        if (!firstRender || _initialized)
+        {
+            return;
+        }
+
+        _initialized = true;
+        _selfReference = DotNetObjectReference.Create(this);
+
+        try
+        {
+            _module = await JS.InvokeAsync<IJSObjectReference>("import", "./js/minigolf.js");
+            int saved = await _module.InvokeAsync<int>("loadBest");
+            _game.SetBest(saved);
+            _lastPersistedBest = saved;
+            await _module.InvokeVoidAsync("init", _canvasRef, _selfReference);
+        }
+        catch (JSException)
+        {
+            // 渲染脚本加载失败时保持界面可用。
+        }
+
+        SyncHud();
+    }
+
+    [JSInvokable]
+    public object OnFrame(double timestamp)
+    {
+        if (_lastTimestamp > 0)
+        {
+            float dt = (float)Math.Clamp((timestamp - _lastTimestamp) / 1000.0, 0, 0.05);
+            int beforeHole = _game.HoleIndex;
+            _game.Update(dt);
+            if (_game.HoleIndex != beforeHole)
+            {
+                PlaySound("hole");
+            }
+        }
+
+        _lastTimestamp = timestamp;
+        SyncHud();
+        PersistBestIfIncreased();
+        return BuildFrame(timestamp);
+    }
+
+    [JSInvokable]
+    public void OnCommand(string command)
+    {
+        if (command.StartsWith("aim:begin:", StringComparison.Ordinal))
+        {
+            if (TryReadPoint(command, "aim:begin:", out float x, out float y))
+            {
+                _game.BeginAim(x, y);
+            }
+
+            return;
+        }
+
+        if (command.StartsWith("aim:move:", StringComparison.Ordinal))
+        {
+            if (TryReadPoint(command, "aim:move:", out float x, out float y))
+            {
+                _game.UpdateAim(x, y);
+            }
+
+            return;
+        }
+
+        switch (command)
+        {
+            case "aim:end":
+                if (_game.EndAim())
+                {
+                    PlaySound("hit");
+                }
+
+                SyncHud();
+                StateHasChanged();
+                break;
+            case "start":
+            case "restart":
+                StartGame();
+                StateHasChanged();
+                break;
+        }
+    }
+
+    private object BuildFrame(double timestamp)
+    {
+        var walls = new List<object>(_game.Walls.Count);
+        foreach (CourseWall wall in _game.Walls)
+        {
+            walls.Add(new { x = wall.X, y = wall.Y, w = wall.Width, h = wall.Height });
+        }
+
+        return new
+        {
+            status = _game.Status.ToString().ToLowerInvariant(),
+            hole = _game.HoleIndex,
+            holes = _game.TotalHoles,
+            par = _game.Par,
+            holeStrokes = _game.HoleStrokes,
+            totalStrokes = _game.TotalStrokes,
+            best = _game.Best,
+            isNewBest = _game.IsNewBest,
+            ballX = _game.BallX,
+            ballY = _game.BallY,
+            holeX = _game.HoleX,
+            holeY = _game.HoleY,
+            moving = _game.IsMoving,
+            aiming = _game.IsAiming,
+            power = _game.Power,
+            aimDirX = _game.AimDirX,
+            aimDirY = _game.AimDirY,
+            walls,
+            feedback = _game.Feedback,
+            time = timestamp
+        };
+    }
+
+    private static bool TryReadPoint(string command, string prefix, out float x, out float y)
+    {
+        x = 0f;
+        y = 0f;
+        string[] parts = command.Substring(prefix.Length).Split(':');
+        return parts.Length == 2
+            && float.TryParse(parts[0], NumberStyles.Float, CultureInfo.InvariantCulture, out x)
+            && float.TryParse(parts[1], NumberStyles.Float, CultureInfo.InvariantCulture, out y);
+    }
+
+    private void StartGame()
+    {
+        _game.Start();
+        _lastTimestamp = -1;
+        PlaySound("start");
+        SyncHud();
+    }
+
+    private void PersistBestIfIncreased()
+    {
+        if (_game.Best <= _lastPersistedBest)
+        {
+            return;
+        }
+
+        _lastPersistedBest = _game.Best;
+        _ = PersistBestAsync();
+    }
+
+    private void SyncHud()
+    {
+        if (_hudHole == _game.HoleIndex
+            && _hudHoleStrokes == _game.HoleStrokes
+            && _hudTotal == _game.TotalStrokes
+            && _hudBest == _game.Best
+            && _hudStatus == _game.Status)
+        {
+            return;
+        }
+
+        _hudHole = _game.HoleIndex;
+        _hudHoleStrokes = _game.HoleStrokes;
+        _hudTotal = _game.TotalStrokes;
+        _hudBest = _game.Best;
+        _hudStatus = _game.Status;
+        StateHasChanged();
+    }
+
+    private void PlaySound(string kind)
+    {
+        IJSObjectReference? module = _module;
+        if (module is null)
+        {
+            return;
+        }
+
+        _ = InvokeSoundAsync(module, kind);
+    }
+
+    private static async Task InvokeSoundAsync(IJSObjectReference module, string kind)
+    {
+        try
+        {
+            await module.InvokeVoidAsync("playSound", kind);
+        }
+        catch (JSDisconnectedException)
+        {
+            // 页面已卸载，忽略。
+        }
+    }
+
+    private async Task PersistBestAsync()
+    {
+        IJSObjectReference? module = _module;
+        if (module is null)
+        {
+            return;
+        }
+
+        try
+        {
+            await module.InvokeVoidAsync("saveBest", _game.Best);
+        }
+        catch (JSDisconnectedException)
+        {
+            // 页面已卸载，忽略。
+        }
+    }
+
+    public async ValueTask DisposeAsync()
+    {
+        IJSObjectReference? module = _module;
+        _module = null;
+
+        if (module is not null)
+        {
+            try
+            {
+                await module.InvokeVoidAsync("dispose");
+                await module.DisposeAsync();
+            }
+            catch (JSDisconnectedException)
+            {
+                // 页面已卸载，忽略。
+            }
+        }
+
+        _selfReference?.Dispose();
+    }
+}

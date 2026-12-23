@@ -82,5 +82,8 @@ public static class GameCatalog
         new("霓虹色彩泛滥", "Flood", 5270, "flood"),
         new("霓虹速算", "Quick Math", 5271, "quickmath"),
         new("霓虹异色方块", "Odd Tile", 5272, "oddtile"),
+        new("霓虹迷你高尔夫", "Mini Golf", 5273, "minigolf"),
+        new("霓虹节拍", "Neon Beat", 5274, "neonbeat"),
+        new("霓虹激光", "Laser Maze", 5275, "lasermaze"),
     };
 }
