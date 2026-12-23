@@ -1,0 +1,365 @@
+@using NetGame.Sudoku.Game
+@inject IJSRuntime JS
+@implements IAsyncDisposable
+
+<PageTitle>霓虹数独 · C# 11 + WebAssembly</PageTitle>
+
+<main class="game">
+    <GameHeader Title="霓虹数独" Stats="Stats" />
+
+    <section class="board">
+        <canvas class="board-canvas" @ref="_canvasRef"></canvas>
+
+        @if (_game.Status == SudokuStatus.Ready)
+        {
+            <GameOverlay Title="霓虹数独" ButtonText="开始解题" OnAction="StartCurrent">
+            每行、每列、每个 3×3 宫都填入 1–9 且不重复 · 点击格子后按数字键填入 · 提示会直接填出一格
+            </GameOverlay>
+        }
+        else if (_game.Status == SudokuStatus.Won)
+        {
+            <GameOverlay Title="解题完成" IsOver="true" ButtonText="再来一题" OnAction="StartCurrent">
+            用时 <strong>@_game.TimeSeconds</strong> 秒 · 错误 <strong>@_game.Errors</strong> 次 · 提示 <strong>@_game.Hints</strong> 次 · 最佳 <strong>@BestText</strong>
+                @if (_isNewRecord)
+                {
+                    <span class="record">刷新纪录！</span>
+                }
+            </GameOverlay>
+        }
+    </section>
+
+    <footer class="game-footer">
+        <p class="hint">点击格子选中 · 1–9 填数 · Backspace 清除 · 方向键移动 · H 提示 · R 重开</p>
+        <div class="pad">
+            <button type="button" class="pad-key @ClassFor(SudokuDifficulty.Easy)" @onclick="() => StartNew(SudokuDifficulty.Easy)">简单</button>
+            <button type="button" class="pad-key @ClassFor(SudokuDifficulty.Medium)" @onclick="() => StartNew(SudokuDifficulty.Medium)">中等</button>
+            <button type="button" class="pad-key @ClassFor(SudokuDifficulty.Hard)" @onclick="() => StartNew(SudokuDifficulty.Hard)">困难</button>
+            <button type="button" class="pad-key" @onclick="Hint">提示</button>
+            <button type="button" class="pad-key pad-restart" @onclick="StartCurrent">重开</button>
+        </div>
+    </footer>
+</main>
+
+@code {
+    private IReadOnlyList<StatItem> Stats => new StatItem[]
+    {
+        new StatItem("用时", _game.TimeSeconds + "s"),
+        new StatItem("剩余", _game.Remaining),
+        new StatItem("错误", _game.Errors),
+        new StatItem("提示", _game.Hints)
+    };
+
+    private string BestText => _game.BestSeconds > 0 ? _game.BestSeconds + " 秒" : "暂无";
+
+    private string ClassFor(SudokuDifficulty difficulty)
+        => _game.Difficulty == difficulty ? "is-active" : string.Empty;
+
+    private readonly SudokuGame _game = new();
+
+    private ElementReference _canvasRef;
+    private IJSObjectReference? _module;
+    private DotNetObjectReference<SudokuPage>? _selfReference;
+
+    private double _lastTimestamp;
+    private bool _initialized;
+    private bool _isNewRecord;
+
+    private int _hudTime = -1;
+    private int _hudRemaining = -1;
+    private int _hudErrors = -1;
+    private int _hudHints = -1;
+    private SudokuStatus _hudStatus = (SudokuStatus)(-1);
+    private SudokuDifficulty _hudDifficulty = (SudokuDifficulty)(-1);
+
+    protected override async Task OnAfterRenderAsync(bool firstRender)
+    {
+        if (!firstRender || _initialized)
+        {
+            return;
+        }
+
+        _initialized = true;
+        _selfReference = DotNetObjectReference.Create(this);
+
+        try
+        {
+            _module = await JS.InvokeAsync<IJSObjectReference>("import", "./js/sudoku.js");
+
+            _game.SetBest(SudokuDifficulty.Easy, await _module.InvokeAsync<int>("loadBest", "easy"));
+            _game.SetBest(SudokuDifficulty.Medium, await _module.InvokeAsync<int>("loadBest", "medium"));
+            _game.SetBest(SudokuDifficulty.Hard, await _module.InvokeAsync<int>("loadBest", "hard"));
+
+            await _module.InvokeVoidAsync("init", _canvasRef, _selfReference);
+        }
+        catch (JSException)
+        {
+            // 渲染脚本加载失败时保持界面可用。
+        }
+
+        SyncHud();
+    }
+
+    [JSInvokable]
+    public object OnFrame(double timestamp)
+    {
+        double delta = _lastTimestamp == 0 ? 0 : timestamp - _lastTimestamp;
+        _lastTimestamp = timestamp;
+
+        if (_game.Status == SudokuStatus.Running)
+        {
+            _game.Update(Math.Min(delta, 200) / 1000.0);
+        }
+
+        SyncHud();
+        return BuildFrame(timestamp);
+    }
+
+    [JSInvokable]
+    public void OnCommand(string command)
+    {
+        if (command.StartsWith("select:", StringComparison.Ordinal))
+        {
+            if (int.TryParse(command.Substring(7), out int index))
+            {
+                _game.Select(index);
+            }
+
+            return;
+        }
+
+        if (command.StartsWith("fill:", StringComparison.Ordinal))
+        {
+            if (int.TryParse(command.Substring(5), out int value))
+            {
+                Fill(value);
+            }
+
+            return;
+        }
+
+        if (command.StartsWith("difficulty:", StringComparison.Ordinal))
+        {
+            string key = command.Substring(11);
+            if (key == "easy")
+            {
+                StartNew(SudokuDifficulty.Easy);
+            }
+            else if (key == "medium")
+            {
+                StartNew(SudokuDifficulty.Medium);
+            }
+            else if (key == "hard")
+            {
+                StartNew(SudokuDifficulty.Hard);
+            }
+
+            return;
+        }
+
+        switch (command)
+        {
+            case "clear":
+                Fill(0);
+                break;
+            case "hint":
+                Hint();
+                break;
+            case "start":
+                StartCurrent();
+                break;
+            case "restart":
+                StartCurrent();
+                break;
+            case "auto-pause":
+                break;
+        }
+    }
+
+    private void StartCurrent()
+    {
+        StartNew(_game.Difficulty);
+    }
+
+    private void StartNew(SudokuDifficulty difficulty)
+    {
+        _game.Start(difficulty);
+        _isNewRecord = false;
+        PlaySound("start");
+        SyncHud();
+    }
+
+    private void Fill(int value)
+    {
+        FillOutcome outcome = _game.Fill(value);
+        switch (outcome)
+        {
+            case FillOutcome.Wrong:
+                PlaySound("wrong");
+                break;
+            case FillOutcome.Solved:
+                FinishGame();
+                break;
+            case FillOutcome.Filled:
+            case FillOutcome.Cleared:
+                PlaySound("fill");
+                break;
+        }
+
+        if (outcome != FillOutcome.Idle)
+        {
+            SyncHud();
+        }
+    }
+
+    private void Hint()
+    {
+        if (_game.Status == SudokuStatus.Ready)
+        {
+            StartCurrent();
+            return;
+        }
+
+        int index = _game.Hint();
+        if (index < 0)
+        {
+            return;
+        }
+
+        if (_game.Status == SudokuStatus.Won)
+        {
+            FinishGame();
+        }
+        else
+        {
+            PlaySound("hint");
+        }
+
+        SyncHud();
+    }
+
+    private void FinishGame()
+    {
+        PlaySound("win");
+        _isNewRecord = _game.IsNewRecord;
+        _ = PersistBestAsync();
+    }
+
+    private object BuildFrame(double timestamp)
+    {
+        var cells = new int[SudokuGame.CellCount];
+        var given = new bool[SudokuGame.CellCount];
+        var wrong = new bool[SudokuGame.CellCount];
+        for (int i = 0; i < cells.Length; i++)
+        {
+            cells[i] = _game.At(i);
+            given[i] = _game.IsGiven(i);
+            wrong[i] = _game.IsWrong(i);
+        }
+
+        return new
+        {
+            size = SudokuGame.Size,
+            status = _game.Status.ToString().ToLowerInvariant(),
+            difficulty = _game.Difficulty.ToString().ToLowerInvariant(),
+            selected = _game.SelectedIndex,
+            hintIndex = _game.LastHintIndex,
+            hints = _game.Hints,
+            errors = _game.Errors,
+            remaining = _game.Remaining,
+            time = timestamp,
+            cells,
+            given,
+            wrong
+        };
+    }
+
+    private void SyncHud()
+    {
+        if (_hudTime == _game.TimeSeconds
+            && _hudRemaining == _game.Remaining
+            && _hudErrors == _game.Errors
+            && _hudHints == _game.Hints
+            && _hudStatus == _game.Status
+            && _hudDifficulty == _game.Difficulty)
+        {
+            return;
+        }
+
+        _hudTime = _game.TimeSeconds;
+        _hudRemaining = _game.Remaining;
+        _hudErrors = _game.Errors;
+        _hudHints = _game.Hints;
+        _hudStatus = _game.Status;
+        _hudDifficulty = _game.Difficulty;
+
+        StateHasChanged();
+    }
+
+    private void PlaySound(string kind)
+    {
+        IJSObjectReference? module = _module;
+        if (module is null)
+        {
+            return;
+        }
+
+        _ = InvokeSoundAsync(module, kind);
+    }
+
+    private static async Task InvokeSoundAsync(IJSObjectReference module, string kind)
+    {
+        try
+        {
+            await module.InvokeVoidAsync("playSound", kind);
+        }
+        catch (JSDisconnectedException)
+        {
+            // 页面已卸载，忽略。
+        }
+    }
+
+    private async Task PersistBestAsync()
+    {
+        IJSObjectReference? module = _module;
+        if (module is null)
+        {
+            return;
+        }
+
+        try
+        {
+            string key = _game.Difficulty switch
+            {
+                SudokuDifficulty.Medium => "medium",
+                SudokuDifficulty.Hard => "hard",
+                _ => "easy"
+            };
+            await module.InvokeVoidAsync("saveBest", key, _game.BestSeconds);
+        }
+        catch (JSDisconnectedException)
+        {
+            // 页面已卸载，忽略。
+        }
+    }
+
+    public async ValueTask DisposeAsync()
+    {
+        IJSObjectReference? module = _module;
+        _module = null;
+
+        if (module is not null)
+        {
+            try
+            {
+                await module.InvokeVoidAsync("dispose");
+                await module.DisposeAsync();
+            }
+            catch (JSDisconnectedException)
+            {
+                // 页面已卸载，忽略。
+            }
+        }
+
+        _selfReference?.Dispose();
+    }
+}

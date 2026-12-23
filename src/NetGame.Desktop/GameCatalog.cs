@@ -35,5 +35,6 @@ public static class GameCatalog
         new("霓虹迷宫", "Maze", 5223, "maze"),
         new("霓虹黑白棋", "Reversi", 5224, "reversi"),
         new("霓虹五子棋", "Gomoku", 5225, "gomoku"),
+        new("霓虹数独", "Sudoku", 5226, "sudoku"),
     };
 }
