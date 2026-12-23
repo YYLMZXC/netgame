@@ -1,0 +1,369 @@
+@using NetGame.Connect4.Game
+@inject IJSRuntime JS
+@implements IAsyncDisposable
+
+<PageTitle>霓虹四子棋 · C# 11 + WebAssembly</PageTitle>
+
+<main class="game">
+    <GameHeader Title="霓虹四子棋" Stats="Stats" />
+
+    <section class="board">
+        <canvas class="board-canvas" @ref="_canvasRef"></canvas>
+
+        @if (_game.Status == Connect4Status.Ready)
+        {
+            <GameOverlay Title="霓虹四子棋" ButtonText="开始游戏" OnAction="StartGame">
+            点某一列把棋子丢进去 · 横、竖、斜任意方向先连成四子者胜 · 电脑会认真防守
+            </GameOverlay>
+        }
+        else if (_game.Status == Connect4Status.Won)
+        {
+            <GameOverlay Title="四子连线" IsOver="true" ButtonText="再来一局" OnAction="Restart">
+            你赢了电脑 · 当前连胜 <strong>@_game.Streak</strong>
+                @if (_isNewRecord)
+                {
+                    <span class="record">刷新连胜纪录！</span>
+                }
+            </GameOverlay>
+        }
+        else if (_game.Status == Connect4Status.Lost)
+        {
+            <GameOverlay Title="电脑连线" IsOver="true" ButtonText="再来一局" OnAction="Restart">
+            这局被电脑抢先连成四子 · 胜 <strong>@_game.Wins</strong> / 负 <strong>@_game.Losses</strong>
+            </GameOverlay>
+        }
+        else if (_game.Status == Connect4Status.Draw)
+        {
+            <GameOverlay Title="平局" IsOver="true" ButtonText="再来一局" OnAction="Restart">
+            棋盘填满了也没有四子连线 · 胜 <strong>@_game.Wins</strong> / 负 <strong>@_game.Losses</strong> / 平 <strong>@_game.Draws</strong>
+            </GameOverlay>
+        }
+    </section>
+
+    <footer class="game-footer">
+        <p class="hint">点列或按 ← → 选列、空格落子 · R 重新开始</p>
+        <div class="pad">
+            <button type="button" class="pad-key @(_game.Difficulty == 0 ? "is-active" : "")" @onclick="() => StartWith(0)">简单</button>
+            <button type="button" class="pad-key @(_game.Difficulty == 1 ? "is-active" : "")" @onclick="() => StartWith(1)">普通</button>
+            <button type="button" class="pad-key @(_game.Difficulty == 2 ? "is-active" : "")" @onclick="() => StartWith(2)">困难</button>
+        </div>
+    </footer>
+</main>
+
+@code {
+    private IReadOnlyList<StatItem> Stats => new StatItem[]
+    {
+        new StatItem("战绩", $"{_game.Wins}-{_game.Losses}-{_game.Draws}"),
+        new StatItem("连胜", _game.Streak),
+        new StatItem("最高连胜", _game.BestStreak == 0 ? "—" : _game.BestStreak.ToString())
+    };
+
+    private readonly Connect4Game _game = new();
+
+    private ElementReference _canvasRef;
+    private IJSObjectReference? _module;
+    private DotNetObjectReference<Connect4Page>? _selfReference;
+
+    private bool _initialized;
+    private bool _aiThinking;
+    private bool _isNewRecord;
+
+    private Connect4Status _hudStatus = (Connect4Status)(-1);
+    private int _hudWins = -1;
+    private int _hudLosses = -1;
+    private int _hudDraws = -1;
+    private int _hudStreak = -1;
+    private int _hudBest = -1;
+    private int _hudDifficulty = -1;
+
+    protected override async Task OnAfterRenderAsync(bool firstRender)
+    {
+        if (!firstRender || _initialized)
+        {
+            return;
+        }
+
+        _initialized = true;
+        _selfReference = DotNetObjectReference.Create(this);
+
+        try
+        {
+            _module = await JS.InvokeAsync<IJSObjectReference>("import", "./js/connect4.js");
+
+            int best = await _module.InvokeAsync<int>("loadBestStreak");
+            _game.SetBestStreak(best);
+
+            await _module.InvokeVoidAsync("init", _canvasRef, _selfReference);
+        }
+        catch (JSException)
+        {
+            // 渲染脚本加载失败时保持界面可用。
+        }
+
+        SyncHud();
+    }
+
+    [JSInvokable]
+    public object OnFrame(double timestamp)
+    {
+        SyncHud();
+        return BuildFrame(timestamp);
+    }
+
+    [JSInvokable]
+    public void OnCommand(string command)
+    {
+        if (command.StartsWith("drop:", StringComparison.Ordinal))
+        {
+            if (int.TryParse(command.Substring(5), out int col))
+            {
+                Drop(col);
+            }
+
+            return;
+        }
+
+        switch (command)
+        {
+            case "restart":
+                Restart();
+                break;
+            case "start":
+                StartGame();
+                break;
+            case "auto-pause":
+                break;
+        }
+    }
+
+    private void Drop(int col)
+    {
+        if (_game.Status == Connect4Status.Ready)
+        {
+            StartGame();
+            return;
+        }
+
+        if (_game.Status != Connect4Status.Running || _game.Turn != (int)DiscKind.Player || _aiThinking)
+        {
+            return;
+        }
+
+        if (!_game.Drop(col))
+        {
+            PlaySound("bad");
+            return;
+        }
+
+        PlaySound("drop");
+        SyncHud();
+
+        if (_game.Status == Connect4Status.Running)
+        {
+            _ = PlayAiAsync();
+        }
+        else
+        {
+            PlayResultSound();
+        }
+    }
+
+    private async Task PlayAiAsync()
+    {
+        if (_aiThinking)
+        {
+            return;
+        }
+
+        _aiThinking = true;
+
+        try
+        {
+            await Task.Delay(320);
+        }
+        catch (TaskCanceledException)
+        {
+            _aiThinking = false;
+            return;
+        }
+
+        if (_game.Status == Connect4Status.Running && _game.Turn == (int)DiscKind.Ai)
+        {
+            _game.AiMove();
+            PlaySound("drop");
+            SyncHud();
+
+            if (_game.Status != Connect4Status.Running)
+            {
+                PlayResultSound();
+            }
+        }
+
+        _aiThinking = false;
+    }
+
+    private void StartGame()
+    {
+        _game.Start(_game.Difficulty);
+        _isNewRecord = false;
+        PlaySound("start");
+        SyncHud();
+    }
+
+    private void StartWith(int difficulty)
+    {
+        _game.Start(difficulty);
+        _isNewRecord = false;
+        SyncHud();
+    }
+
+    private void Restart()
+    {
+        _game.Restart();
+        _isNewRecord = false;
+        SyncHud();
+    }
+
+    private object BuildFrame(double timestamp)
+    {
+        int[] cells = new int[_game.CellCount];
+        for (int i = 0; i < cells.Length; i++)
+        {
+            cells[i] = _game.KindAt(i);
+        }
+
+        return new
+        {
+            cols = Connect4Game.Columns,
+            rows = Connect4Game.Rows,
+            status = _game.Status.ToString().ToLowerInvariant(),
+            turn = _game.Turn,
+            lastRow = _game.LastRow,
+            lastCol = _game.LastCol,
+            lastDisc = _game.LastDisc,
+            winning = new List<int>(_game.WinningCells),
+            thinking = _aiThinking,
+            time = timestamp,
+            cells
+        };
+    }
+
+    private void SyncHud()
+    {
+        if (_hudStatus == _game.Status
+            && _hudWins == _game.Wins
+            && _hudLosses == _game.Losses
+            && _hudDraws == _game.Draws
+            && _hudStreak == _game.Streak
+            && _hudBest == _game.BestStreak
+            && _hudDifficulty == _game.Difficulty)
+        {
+            return;
+        }
+
+        bool finished = _game.Status == Connect4Status.Won
+            || _game.Status == Connect4Status.Lost
+            || _game.Status == Connect4Status.Draw;
+
+        if (finished && !IsFinished(_hudStatus))
+        {
+            _isNewRecord = _game.Streak > 0 && _game.Streak == _game.BestStreak;
+            _ = PersistBestAsync();
+        }
+
+        _hudStatus = _game.Status;
+        _hudWins = _game.Wins;
+        _hudLosses = _game.Losses;
+        _hudDraws = _game.Draws;
+        _hudStreak = _game.Streak;
+        _hudBest = _game.BestStreak;
+        _hudDifficulty = _game.Difficulty;
+
+        StateHasChanged();
+    }
+
+    private static bool IsFinished(Connect4Status status)
+    {
+        return status == Connect4Status.Won
+            || status == Connect4Status.Lost
+            || status == Connect4Status.Draw;
+    }
+
+    private void PlayResultSound()
+    {
+        if (_game.Status == Connect4Status.Won)
+        {
+            PlaySound("win");
+        }
+        else if (_game.Status == Connect4Status.Lost)
+        {
+            PlaySound("lose");
+        }
+        else if (_game.Status == Connect4Status.Draw)
+        {
+            PlaySound("draw");
+        }
+    }
+
+    private void PlaySound(string kind)
+    {
+        IJSObjectReference? module = _module;
+        if (module is null)
+        {
+            return;
+        }
+
+        _ = InvokeSoundAsync(module, kind);
+    }
+
+    private static async Task InvokeSoundAsync(IJSObjectReference module, string kind)
+    {
+        try
+        {
+            await module.InvokeVoidAsync("playSound", kind);
+        }
+        catch (JSDisconnectedException)
+        {
+            // 页面已卸载，忽略。
+        }
+    }
+
+    private async Task PersistBestAsync()
+    {
+        IJSObjectReference? module = _module;
+        if (module is null)
+        {
+            return;
+        }
+
+        try
+        {
+            await module.InvokeVoidAsync("saveBestStreak", _game.BestStreak);
+        }
+        catch (JSDisconnectedException)
+        {
+            // 页面已卸载，忽略。
+        }
+    }
+
+    public async ValueTask DisposeAsync()
+    {
+        IJSObjectReference? module = _module;
+        _module = null;
+
+        if (module is not null)
+        {
+            try
+            {
+                await module.InvokeVoidAsync("dispose");
+                await module.DisposeAsync();
+            }
+            catch (JSDisconnectedException)
+            {
+                // 页面已卸载，忽略。
+            }
+        }
+
+        _selfReference?.Dispose();
+    }
+}
