@@ -47,5 +47,6 @@ public static class GameCatalog
         new("霓虹西蒙记忆", "Simon", 5235, "simon"),
         new("霓虹平台跳跃", "Platformer", 5236, "platformer"),
         new("霓虹水管", "Pipes", 5237, "pipes"),
+        new("霓虹密码破译", "Mastermind", 5238, "mastermind"),
     };
 }

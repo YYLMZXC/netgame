@@ -1,0 +1,303 @@
+@using NetGame.Mastermind.Game
+@inject IJSRuntime JS
+@implements IAsyncDisposable
+
+<PageTitle>霓虹密码破译 · C# 11 + WebAssembly</PageTitle>
+
+<main class="game">
+    <GameHeader Title="霓虹密码破译" Stats="Stats" />
+
+    <section class="board">
+        <canvas class="board-canvas" @ref="_canvasRef"></canvas>
+
+        @if (_game.Status == MastermindStatus.Ready)
+        {
+            <GameOverlay Title="霓虹密码破译" ButtonText="开始破译" OnAction="StartGame">
+            四位密码由六种颜色组成，颜色可以重复 · 每次提交会给出「位置与颜色都对」和「颜色对但位置不对」的个数 · 十次机会内猜中即赢
+            </GameOverlay>
+        }
+        else if (_game.Status == MastermindStatus.Over)
+        {
+            <GameOverlay Title="@(_game.Result == MastermindResult.Won ? "破译成功" : "机会用尽")" IsOver="true" ButtonText="再来一局" OnAction="StartGame">
+                密码 <strong>@SecretText</strong> · 用了 <strong>@_game.AttemptsUsed</strong> 次 · 最佳 <strong>@FormatBest</strong>
+                @if (_isNewBest)
+                {
+                    <span class="record">刷新纪录！</span>
+                }
+            </GameOverlay>
+        }
+    </section>
+
+    <footer class="game-footer">
+        <p class="hint">点下方色块填格 · 点当前行色块可取回 · 1–6 键选色 · Enter 提交 · Backspace 清空 · R 重开</p>
+        <div class="pad">
+            <button type="button" class="pad-key pad-submit" @onclick="Submit">提交</button>
+            <button type="button" class="pad-key" @onclick="Clear">清空</button>
+            <button type="button" class="pad-key pad-restart" @onclick="StartGame">重新开始</button>
+        </div>
+    </footer>
+</main>
+
+@code {
+    private IReadOnlyList<StatItem> Stats => new StatItem[]
+    {
+        new StatItem("剩余", _game.AttemptsLeft),
+        new StatItem("已猜", _game.AttemptsUsed),
+        new StatItem("最佳", FormatBest)
+    };
+
+    private string FormatBest => _game.BestGuesses == 0 ? "—" : $"{_game.BestGuesses} 次";
+
+    private string SecretText => string.Join(" ", _game.Secret.Select(MastermindGame.ColorName));
+
+    private readonly MastermindGame _game = new();
+
+    private ElementReference _canvasRef;
+    private IJSObjectReference? _module;
+    private DotNetObjectReference<MastermindPage>? _selfReference;
+
+    private bool _isNewBest;
+    private bool _initialized;
+
+    private int _hudLeft = -1;
+    private int _hudUsed = -1;
+    private int _hudBest = -1;
+    private MastermindStatus _hudStatus = (MastermindStatus)(-1);
+
+    protected override async Task OnAfterRenderAsync(bool firstRender)
+    {
+        if (!firstRender || _initialized)
+        {
+            return;
+        }
+
+        _initialized = true;
+        _selfReference = DotNetObjectReference.Create(this);
+
+        try
+        {
+            _module = await JS.InvokeAsync<IJSObjectReference>("import", "./js/mastermind.js");
+            int best = await _module.InvokeAsync<int>("loadBest");
+            _game.SetBest(best);
+            await _module.InvokeVoidAsync("init", _canvasRef, _selfReference);
+        }
+        catch (JSException)
+        {
+            // 渲染脚本加载失败时保持界面可用。
+        }
+
+        SyncHud();
+    }
+
+    [JSInvokable]
+    public object OnFrame(double timestamp)
+    {
+        SyncHud();
+        return BuildFrame(timestamp);
+    }
+
+    [JSInvokable]
+    public void OnCommand(string command)
+    {
+        if (command.StartsWith("color:", StringComparison.Ordinal))
+        {
+            if (int.TryParse(command.AsSpan(6), out int color))
+            {
+                HandleOutcome(_game.TapColor(color));
+            }
+
+            StateHasChanged();
+            return;
+        }
+
+        if (command.StartsWith("slot:", StringComparison.Ordinal))
+        {
+            if (int.TryParse(command.AsSpan(5), out int slot))
+            {
+                HandleOutcome(_game.TapSlot(slot));
+            }
+
+            StateHasChanged();
+            return;
+        }
+
+        switch (command)
+        {
+            case "start":
+            case "restart":
+                StartGame();
+                StateHasChanged();
+                break;
+            case "clear":
+                Clear();
+                StateHasChanged();
+                break;
+            case "submit":
+                Submit();
+                StateHasChanged();
+                break;
+        }
+    }
+
+    private void StartGame()
+    {
+        _game.Start();
+        _isNewBest = false;
+        PlaySound("start");
+        SyncHud();
+    }
+
+    private void Submit()
+    {
+        HandleOutcome(_game.Submit());
+        SyncHud();
+    }
+
+    private void Clear()
+    {
+        if (_game.ClearGuess())
+        {
+            PlaySound("remove");
+        }
+
+        SyncHud();
+    }
+
+    private void HandleOutcome(MastermindOutcome outcome)
+    {
+        switch (outcome)
+        {
+            case MastermindOutcome.Placed:
+                PlaySound("place");
+                break;
+            case MastermindOutcome.Removed:
+                PlaySound("remove");
+                break;
+            case MastermindOutcome.Submitted:
+                PlaySound("submit");
+                break;
+            case MastermindOutcome.Won:
+                PlaySound("win");
+                _isNewBest = _game.IsNewBest;
+                _ = PersistBestAsync();
+                break;
+            case MastermindOutcome.Lost:
+                PlaySound("lose");
+                break;
+            case MastermindOutcome.Invalid:
+                PlaySound("reject");
+                break;
+            default:
+                return;
+        }
+
+        SyncHud();
+    }
+
+    private object BuildFrame(double timestamp)
+    {
+        var history = new List<object>(_game.History.Count);
+        foreach (GuessRecord record in _game.History)
+        {
+            history.Add(new
+            {
+                slots = record.Slots,
+                exact = record.Exact,
+                partial = record.Partial
+            });
+        }
+
+        return new
+        {
+            status = _game.Status.ToString().ToLowerInvariant(),
+            result = _game.Result.ToString().ToLowerInvariant(),
+            secret = _game.Secret,
+            current = _game.Current,
+            history,
+            attemptsLeft = _game.AttemptsLeft,
+            best = _game.BestGuesses,
+            colors = MastermindGame.ColorCount,
+            time = timestamp
+        };
+    }
+
+    private void SyncHud()
+    {
+        if (_hudLeft == _game.AttemptsLeft
+            && _hudUsed == _game.AttemptsUsed
+            && _hudBest == _game.BestGuesses
+            && _hudStatus == _game.Status)
+        {
+            return;
+        }
+
+        _hudLeft = _game.AttemptsLeft;
+        _hudUsed = _game.AttemptsUsed;
+        _hudBest = _game.BestGuesses;
+        _hudStatus = _game.Status;
+
+        StateHasChanged();
+    }
+
+    private void PlaySound(string kind)
+    {
+        IJSObjectReference? module = _module;
+        if (module is null)
+        {
+            return;
+        }
+
+        _ = InvokeSoundAsync(module, kind);
+    }
+
+    private static async Task InvokeSoundAsync(IJSObjectReference module, string kind)
+    {
+        try
+        {
+            await module.InvokeVoidAsync("playSound", kind);
+        }
+        catch (JSDisconnectedException)
+        {
+            // 页面已卸载，忽略。
+        }
+    }
+
+    private async Task PersistBestAsync()
+    {
+        IJSObjectReference? module = _module;
+        if (module is null)
+        {
+            return;
+        }
+
+        try
+        {
+            await module.InvokeVoidAsync("saveBest", _game.BestGuesses);
+        }
+        catch (JSDisconnectedException)
+        {
+            // 页面已卸载，忽略。
+        }
+    }
+
+    public async ValueTask DisposeAsync()
+    {
+        IJSObjectReference? module = _module;
+        _module = null;
+
+        if (module is not null)
+        {
+            try
+            {
+                await module.InvokeVoidAsync("dispose");
+                await module.DisposeAsync();
+            }
+            catch (JSDisconnectedException)
+            {
+                // 页面已卸载，忽略。
+            }
+        }
+
+        _selfReference?.Dispose();
+    }
+}
