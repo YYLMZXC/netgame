@@ -65,5 +65,6 @@ public static class GameCatalog
         new("霓虹直升机", "Helicopter", 5253, "helicopter"),
         new("霓虹钢琴块", "PianoTiles", 5254, "pianotiles"),
         new("霓虹吊死鬼", "Hangman", 5255, "hangman"),
+        new("霓虹找单词", "WordSearch", 5256, "wordsearch"),
     };
 }

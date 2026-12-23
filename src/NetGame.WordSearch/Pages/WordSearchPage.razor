@@ -1,0 +1,244 @@
+@using NetGame.WordSearch.Game
+@inject IJSRuntime JS
+@implements IAsyncDisposable
+
+<PageTitle>霓虹找单词 · C# 11 + WebAssembly</PageTitle>
+
+<main class="game">
+    <GameHeader Title="霓虹找单词" Stats="Stats" />
+
+    <section class="board">
+        <canvas class="board-canvas" @ref="_canvasRef"></canvas>
+
+        @if (_game.Status == WordSearchStatus.Ready)
+        {
+            <GameOverlay Title="霓虹找单词" ButtonText="开始" OnAction="StartGame">
+                在字母网格里拖动找出所有隐藏单词（横、竖、斜，正反都算）· 计时挑战最快速度 · Esc 重新开始
+            </GameOverlay>
+        }
+        else if (_game.Status == WordSearchStatus.Complete)
+        {
+            <GameOverlay Title="全部找到" ButtonText="再来一局" OnAction="StartGame">
+                用时 <strong>@_game.ElapsedSeconds</strong> 秒 · 最佳 <strong>@FormatBest</strong>
+                @if (_game.IsNewBest)
+                {
+                    <span class="record">刷新纪录！</span>
+                }
+            </GameOverlay>
+        }
+    </section>
+
+    <section class="word-list">
+        @foreach (var word in _game.Words)
+        {
+            <span class="word-chip @(word.Found ? "is-found" : "")">@word.Text</span>
+        }
+    </section>
+
+    <footer class="game-footer">
+        <p class="hint">按住拖动选中一条直线的字母 · 已找到的单词会高亮 · Esc 重新开始</p>
+        <div class="pad">
+            <button type="button" class="pad-key pad-restart" @onclick="StartGame">重新开始</button>
+        </div>
+    </footer>
+</main>
+
+@code {
+    private IReadOnlyList<StatItem> Stats => new StatItem[]
+    {
+        new StatItem("进度", $"{_game.FoundCount}/{_game.TotalCount}"),
+        new StatItem("用时", $"{_game.ElapsedSeconds}s"),
+        new StatItem("最佳", FormatBest)
+    };
+
+    private string FormatBest => _game.BestTimeSeconds == 0 ? "—" : $"{_game.BestTimeSeconds}s";
+
+    private readonly WordSearchGame _game = new();
+
+    private ElementReference _canvasRef;
+    private IJSObjectReference? _module;
+    private DotNetObjectReference<WordSearchPage>? _selfReference;
+
+    private bool _initialized;
+    private int _lastPersistedBest;
+
+    private string _hudProgress = "";
+    private int _hudElapsed = -1;
+    private WordSearchStatus _hudStatus = (WordSearchStatus)(-1);
+
+    protected override async Task OnAfterRenderAsync(bool firstRender)
+    {
+        if (!firstRender || _initialized)
+        {
+            return;
+        }
+
+        _initialized = true;
+        _selfReference = DotNetObjectReference.Create(this);
+
+        try
+        {
+            _module = await JS.InvokeAsync<IJSObjectReference>("import", "./js/wordsearch.js");
+            int saved = await _module.InvokeAsync<int>("loadBest");
+            _game.SetBest(saved);
+            _lastPersistedBest = saved;
+            await _module.InvokeVoidAsync("init", _canvasRef, _selfReference);
+        }
+        catch (JSException)
+        {
+            // 渲染脚本加载失败时保持界面可用。
+        }
+    }
+
+    [JSInvokable]
+    public object OnFrame(double timestamp)
+    {
+        _game.Update(timestamp);
+        SyncHud();
+        PersistBestIfIncreased();
+
+        return new
+        {
+            status = _game.Status.ToString().ToLowerInvariant(),
+            grid = _game.GridString(),
+            foundCells = _game.FoundCells,
+            foundCount = _game.FoundCount,
+            total = _game.TotalCount,
+            elapsed = _game.ElapsedSeconds,
+            best = _game.BestTimeSeconds
+        };
+    }
+
+    [JSInvokable]
+    public object OnSelect(int r1, int c1, int r2, int c2)
+    {
+        if (_game.Status == WordSearchStatus.Playing)
+        {
+            bool hit = _game.TrySelect(r1, c1, r2, c2);
+            if (hit)
+            {
+                PlaySound("find");
+            }
+        }
+
+        SyncHud();
+        PersistBestIfIncreased();
+        return new
+        {
+            status = _game.Status.ToString().ToLowerInvariant(),
+            foundCells = _game.FoundCells,
+            foundCount = _game.FoundCount,
+            total = _game.TotalCount,
+            elapsed = _game.ElapsedSeconds,
+            best = _game.BestTimeSeconds
+        };
+    }
+
+    [JSInvokable]
+    public void OnCommand(string command)
+    {
+        switch (command)
+        {
+            case "start":
+            case "restart":
+                StartGame();
+                break;
+        }
+
+        StateHasChanged();
+    }
+
+    private void StartGame()
+    {
+        _game.Start();
+        PlaySound("start");
+        SyncHud();
+    }
+
+    private void PersistBestIfIncreased()
+    {
+        if (_game.BestTimeSeconds <= _lastPersistedBest)
+        {
+            return;
+        }
+
+        _lastPersistedBest = _game.BestTimeSeconds;
+        _ = PersistBestAsync();
+    }
+
+    private void SyncHud()
+    {
+        string progress = $"{_game.FoundCount}/{_game.TotalCount}";
+        if (_hudProgress == progress && _hudElapsed == _game.ElapsedSeconds && _hudStatus == _game.Status)
+        {
+            return;
+        }
+
+        _hudProgress = progress;
+        _hudElapsed = _game.ElapsedSeconds;
+        _hudStatus = _game.Status;
+        StateHasChanged();
+    }
+
+    private void PlaySound(string kind)
+    {
+        IJSObjectReference? module = _module;
+        if (module is null)
+        {
+            return;
+        }
+
+        _ = InvokeSoundAsync(module, kind);
+    }
+
+    private static async Task InvokeSoundAsync(IJSObjectReference module, string kind)
+    {
+        try
+        {
+            await module.InvokeVoidAsync("playSound", kind);
+        }
+        catch (JSDisconnectedException)
+        {
+            // 页面已卸载，忽略。
+        }
+    }
+
+    private async Task PersistBestAsync()
+    {
+        IJSObjectReference? module = _module;
+        if (module is null)
+        {
+            return;
+        }
+
+        try
+        {
+            await module.InvokeVoidAsync("saveBest", _game.BestTimeSeconds);
+        }
+        catch (JSDisconnectedException)
+        {
+            // 页面已卸载，忽略。
+        }
+    }
+
+    public async ValueTask DisposeAsync()
+    {
+        IJSObjectReference? module = _module;
+        _module = null;
+
+        if (module is not null)
+        {
+            try
+            {
+                await module.InvokeVoidAsync("dispose");
+                await module.DisposeAsync();
+            }
+            catch (JSDisconnectedException)
+            {
+                // 页面已卸载，忽略。
+            }
+        }
+
+        _selfReference?.Dispose();
+    }
+}
