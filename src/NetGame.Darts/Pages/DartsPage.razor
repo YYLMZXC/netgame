@@ -1,0 +1,280 @@
+@using NetGame.Darts.Game
+@inject IJSRuntime JS
+@implements IAsyncDisposable
+
+<PageTitle>霓虹飞镖 · C# 11 + WebAssembly</PageTitle>
+
+<main class="game">
+    <GameHeader Title="霓虹飞镖" Stats="Stats" />
+
+    <section class="board">
+        <canvas class="board-canvas" @ref="_canvasRef"></canvas>
+
+        @if (_game.Status == DartsStatus.Ready)
+        {
+            <GameOverlay Title="霓虹飞镖" ButtonText="开始投镖" OnAction="StartGame">
+            移动鼠标瞄准 · 力量条来回摆动，越接近中间越准 · 每轮三镖、共八轮 · 红心 50 分，三倍环最高 60 分
+            </GameOverlay>
+        }
+        else if (_game.Status == DartsStatus.Over)
+        {
+            <GameOverlay Title="八轮投完" IsOver="true" ButtonText="再投一轮" OnAction="StartGame">
+                总分 <strong>@_game.Total</strong> · 最佳 <strong>@_game.Best</strong>
+                @if (_lastDart is not null)
+                {
+                    <span class="record">最后一镖 @_lastDart.Label</span>
+                }
+            </GameOverlay>
+        }
+    </section>
+
+    <footer class="game-footer">
+        <p class="hint">移动鼠标瞄准 · 空格 / 点击画面投镖 · 力量越接近中线越准 · R 重开</p>
+        <div class="pad">
+            <button type="button" class="pad-key pad-throw" disabled="@(_game.Status != DartsStatus.Playing)" @onclick="Throw">投镖</button>
+            <button type="button" class="pad-key pad-restart" @onclick="StartGame">重新开始</button>
+        </div>
+    </footer>
+</main>
+
+@code {
+    private IReadOnlyList<StatItem> Stats => new StatItem[]
+    {
+        new StatItem("总分", _game.Total),
+        new StatItem("最佳", _game.Best),
+        new StatItem("轮次", $"{_game.Round}/{DartsGame.TotalRounds}")
+    };
+
+    private readonly DartsGame _game = new();
+
+    private ElementReference _canvasRef;
+    private IJSObjectReference? _module;
+    private DotNetObjectReference<DartsPage>? _selfReference;
+
+    private DartRecord? _lastDart;
+    private bool _initialized;
+    private double _lastTimestamp = -1;
+
+    private int _hudTotal = -1;
+    private int _hudBest = -1;
+    private int _hudRound = -1;
+    private DartsStatus _hudStatus = (DartsStatus)(-1);
+
+    protected override async Task OnAfterRenderAsync(bool firstRender)
+    {
+        if (!firstRender || _initialized)
+        {
+            return;
+        }
+
+        _initialized = true;
+        _selfReference = DotNetObjectReference.Create(this);
+
+        try
+        {
+            _module = await JS.InvokeAsync<IJSObjectReference>("import", "./js/darts.js");
+            int saved = await _module.InvokeAsync<int>("loadBest");
+            _game.SetBest(saved);
+            await _module.InvokeVoidAsync("init", _canvasRef, _selfReference);
+        }
+        catch (JSException)
+        {
+            // 渲染脚本加载失败时保持界面可用。
+        }
+
+        SyncHud();
+    }
+
+    [JSInvokable]
+    public object OnFrame(double timestamp)
+    {
+        if (_lastTimestamp > 0)
+        {
+            double dt = Math.Clamp((timestamp - _lastTimestamp) / 1000, 0, 0.05);
+            _game.Update(dt);
+        }
+
+        _lastTimestamp = timestamp;
+        SyncHud();
+        return new
+        {
+            status = _game.Status.ToString().ToLowerInvariant(),
+            round = _game.Round,
+            rounds = DartsGame.TotalRounds,
+            total = _game.Total,
+            best = _game.Best,
+            power = _game.Power,
+            aimX = _game.AimX,
+            aimY = _game.AimY,
+            thrown = _game.RoundDarts.Count,
+            dartsPerRound = DartsGame.DartsPerRound,
+            darts = BuildDarts(),
+            lastRoundScore = _game.LastRoundScore,
+            lastRound = BuildLastRound(),
+            time = timestamp
+        };
+    }
+
+    private List<object> BuildDarts()
+    {
+        var list = new List<object>(_game.RoundDarts.Count);
+        foreach (DartRecord dart in _game.RoundDarts)
+        {
+            list.Add(new { x = dart.X, y = dart.Y, label = dart.Label, score = dart.Score });
+        }
+
+        return list;
+    }
+
+    private List<object> BuildLastRound()
+    {
+        var list = new List<object>(_game.LastRound.Count);
+        foreach (DartRecord dart in _game.LastRound)
+        {
+            list.Add(new { x = dart.X, y = dart.Y, label = dart.Label, score = dart.Score });
+        }
+
+        return list;
+    }
+
+    [JSInvokable]
+    public void OnCommand(string command)
+    {
+        if (command.StartsWith("aim:", StringComparison.Ordinal))
+        {
+            string[] parts = command.Split(':');
+            if (parts.Length == 3
+                && double.TryParse(parts[1], out double x)
+                && double.TryParse(parts[2], out double y))
+            {
+                _game.SetAim(x, y);
+            }
+
+            return;
+        }
+
+        switch (command)
+        {
+            case "throw":
+                Throw();
+                StateHasChanged();
+                break;
+            case "start":
+            case "restart":
+                StartGame();
+                StateHasChanged();
+                break;
+        }
+    }
+
+    private void StartGame()
+    {
+        _game.Start();
+        _lastDart = null;
+        PlaySound("start");
+        SyncHud();
+    }
+
+    private void Throw()
+    {
+        if (_game.Status != DartsStatus.Playing)
+        {
+            return;
+        }
+
+        DartRecord? dart = _game.Throw();
+        if (dart is null)
+        {
+            return;
+        }
+
+        _lastDart = dart;
+        PlaySound(dart.Multiplier >= 2 ? "great" : dart.Score == 0 ? "reject" : "throw");
+
+        if (_game.Status == DartsStatus.Over)
+        {
+            _ = PersistBestAsync();
+        }
+
+        SyncHud();
+    }
+
+    private void SyncHud()
+    {
+        if (_hudTotal == _game.Total
+            && _hudBest == _game.Best
+            && _hudRound == _game.Round
+            && _hudStatus == _game.Status)
+        {
+            return;
+        }
+
+        _hudTotal = _game.Total;
+        _hudBest = _game.Best;
+        _hudRound = _game.Round;
+        _hudStatus = _game.Status;
+        StateHasChanged();
+    }
+
+    private void PlaySound(string kind)
+    {
+        IJSObjectReference? module = _module;
+        if (module is null)
+        {
+            return;
+        }
+
+        _ = InvokeSoundAsync(module, kind);
+    }
+
+    private static async Task InvokeSoundAsync(IJSObjectReference module, string kind)
+    {
+        try
+        {
+            await module.InvokeVoidAsync("playSound", kind);
+        }
+        catch (JSDisconnectedException)
+        {
+            // 页面已卸载，忽略。
+        }
+    }
+
+    private async Task PersistBestAsync()
+    {
+        IJSObjectReference? module = _module;
+        if (module is null)
+        {
+            return;
+        }
+
+        try
+        {
+            await module.InvokeVoidAsync("saveBest", _game.Best);
+        }
+        catch (JSDisconnectedException)
+        {
+            // 页面已卸载，忽略。
+        }
+    }
+
+    public async ValueTask DisposeAsync()
+    {
+        IJSObjectReference? module = _module;
+        _module = null;
+
+        if (module is not null)
+        {
+            try
+            {
+                await module.InvokeVoidAsync("dispose");
+                await module.DisposeAsync();
+            }
+            catch (JSDisconnectedException)
+            {
+                // 页面已卸载，忽略。
+            }
+        }
+
+        _selfReference?.Dispose();
+    }
+}

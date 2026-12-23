@@ -40,6 +40,7 @@
     <Project Path="src/NetGame.Mastermind/NetGame.Mastermind.csproj" />
     <Project Path="src/NetGame.Pachinko/NetGame.Pachinko.csproj" />
     <Project Path="src/NetGame.WaterSort/NetGame.WaterSort.csproj" />
+    <Project Path="src/NetGame.Darts/NetGame.Darts.csproj" />
     <Project Path="src/NetGame.Tetris/NetGame.Tetris.csproj" />
   </Folder>
 </Solution>
