@@ -63,5 +63,6 @@
     <Project Path="src/NetGame.SnakesLadders/NetGame.SnakesLadders.csproj" />
     <Project Path="src/NetGame.CoinCatch/NetGame.CoinCatch.csproj" />
     <Project Path="src/NetGame.DiceDuel/NetGame.DiceDuel.csproj" />
+    <Project Path="src/NetGame.ShootingGallery/NetGame.ShootingGallery.csproj" />
   </Folder>
 </Solution>

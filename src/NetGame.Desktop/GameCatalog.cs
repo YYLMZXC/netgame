@@ -72,5 +72,6 @@ public static class GameCatalog
         new("霓虹蛇棋", "SnakesLadders", 5260, "snakes"),
         new("霓虹接金币", "CoinCatch", 5261, "coin"),
         new("霓虹骰子比大小", "DiceDuel", 5262, "dice"),
+        new("霓虹打靶场", "ShootingGallery", 5263, "shoot"),
     };
 }
