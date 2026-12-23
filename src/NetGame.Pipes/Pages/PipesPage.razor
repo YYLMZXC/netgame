@@ -1,0 +1,281 @@
+@using NetGame.Pipes.Game
+@inject IJSRuntime JS
+@implements IAsyncDisposable
+
+<PageTitle>霓虹水管 · C# 11 + WebAssembly</PageTitle>
+
+<main class="game">
+    <GameHeader Title="霓虹水管" Stats="Stats" />
+
+    <section class="board">
+        <canvas class="board-canvas" @ref="_canvasRef"></canvas>
+
+        @if (_game.Status == PipesStatus.Ready)
+        {
+            <GameOverlay Title="霓虹水管" ButtonText="开始接管" OnAction="StartGame">
+            点格子旋转水管，让水从左上入水口一路流到右下出水口 · 布置好后按「通水」开始放水，放水途中仍可转动未通水的管子 · 水走进死路或时间耗尽就结束
+            </GameOverlay>
+        }
+        else if (_game.Status == PipesStatus.Over)
+        {
+            <GameOverlay Title="@(_game.Result == PipesResult.Leak ? "水管漏水" : "时间耗尽")" IsOver="true" ButtonText="再来一局" OnAction="StartGame">
+                到达第 <strong>@_game.Level</strong> 关 · 分数 <strong>@_game.Score</strong> · 最佳 <strong>@_game.BestScore</strong>
+                @if (_isNewBest)
+                {
+                    <span class="record">刷新纪录！</span>
+                }
+            </GameOverlay>
+        }
+    </section>
+
+    <footer class="game-footer">
+        <p class="hint">点格子旋转水管 · 方向键移动光标、Enter 旋转 · 空格通水 · R 重开 · 通水后仍可转动没水的格子</p>
+        <div class="pad">
+            <button type="button" class="pad-key pad-water" disabled="@(_game.Status != PipesStatus.Placing)" @onclick="StartWater">通水</button>
+            <button type="button" class="pad-key pad-restart" @onclick="StartGame">重新开始</button>
+        </div>
+    </footer>
+</main>
+
+@code {
+    private IReadOnlyList<StatItem> Stats => new StatItem[]
+    {
+        new StatItem("关卡", _game.Level),
+        new StatItem("分数", _game.Score),
+        new StatItem("剩余", $"{_game.TimeLeft}s"),
+        new StatItem("最佳", _game.BestScore)
+    };
+
+    private readonly PipesGame _game = new();
+
+    private ElementReference _canvasRef;
+    private IJSObjectReference? _module;
+    private DotNetObjectReference<PipesPage>? _selfReference;
+
+    private bool _isNewBest;
+    private bool _initialized;
+    private double _lastTimestamp;
+
+    private int _hudLevel = -1;
+    private int _hudScore = -1;
+    private int _hudTime = -1;
+    private int _hudBest = -1;
+    private PipesStatus _hudStatus = (PipesStatus)(-1);
+
+    protected override async Task OnAfterRenderAsync(bool firstRender)
+    {
+        if (!firstRender || _initialized)
+        {
+            return;
+        }
+
+        _initialized = true;
+        _selfReference = DotNetObjectReference.Create(this);
+
+        try
+        {
+            _module = await JS.InvokeAsync<IJSObjectReference>("import", "./js/pipes.js");
+            int best = await _module.InvokeAsync<int>("loadBest");
+            _game.SetBestScore(best);
+            await _module.InvokeVoidAsync("init", _canvasRef, _selfReference);
+        }
+        catch (JSException)
+        {
+            // 渲染脚本加载失败时保持界面可用。
+        }
+
+        SyncHud();
+    }
+
+    [JSInvokable]
+    public object OnFrame(double timestamp)
+    {
+        if (_lastTimestamp > 0 && timestamp > _lastTimestamp)
+        {
+            _game.Update((timestamp - _lastTimestamp) / 1000.0);
+        }
+
+        _lastTimestamp = timestamp;
+        SyncHud();
+        return BuildFrame(timestamp);
+    }
+
+    [JSInvokable]
+    public void OnCommand(string command)
+    {
+        if (command.StartsWith("cell:", StringComparison.Ordinal))
+        {
+            if (int.TryParse(command.AsSpan(5), out int cell))
+            {
+                if (_game.Rotate(cell))
+                {
+                    PlaySound("rotate");
+                }
+                else
+                {
+                    PlaySound("reject");
+                }
+            }
+
+            StateHasChanged();
+            return;
+        }
+
+        switch (command)
+        {
+            case "start":
+            case "restart":
+                StartGame();
+                StateHasChanged();
+                break;
+            case "water":
+                StartWater();
+                StateHasChanged();
+                break;
+        }
+    }
+
+    private void StartGame()
+    {
+        _game.Start();
+        _isNewBest = false;
+        PlaySound("start");
+        SyncHud();
+    }
+
+    private void StartWater()
+    {
+        if (!_game.StartWater())
+        {
+            return;
+        }
+
+        PlaySound("water");
+        SyncHud();
+    }
+
+    private object BuildFrame(double timestamp)
+    {
+        var masks = new int[PipesGame.CellCount];
+        var wet = new bool[PipesGame.CellCount];
+        var fixedCells = new bool[PipesGame.CellCount];
+        for (int i = 0; i < PipesGame.CellCount; i++)
+        {
+            masks[i] = _game.CellMask(i);
+            wet[i] = _game.CellWet(i);
+            fixedCells[i] = _game.CellFixed(i);
+        }
+
+        return new
+        {
+            cols = PipesGame.Cols,
+            rows = PipesGame.Rows,
+            status = _game.Status.ToString().ToLowerInvariant(),
+            result = _game.Result.ToString().ToLowerInvariant(),
+            level = _game.Level,
+            score = _game.Score,
+            best = _game.BestScore,
+            timeLeft = _game.TimeLeft,
+            waterIndex = _game.WaterIndex,
+            waterDir = _game.WaterDirection,
+            masks,
+            wet,
+            fixedCells,
+            time = timestamp
+        };
+    }
+
+    private void SyncHud()
+    {
+        if (_hudLevel == _game.Level
+            && _hudScore == _game.Score
+            && _hudTime == _game.TimeLeft
+            && _hudBest == _game.BestScore
+            && _hudStatus == _game.Status)
+        {
+            return;
+        }
+
+        if (_hudLevel >= 0 && _game.Level > _hudLevel)
+        {
+            PlaySound("clear");
+        }
+
+        if (_hudStatus != _game.Status && _game.Status == PipesStatus.Over)
+        {
+            _isNewBest = _game.IsNewBest;
+            PlaySound(_game.Result == PipesResult.Leak ? "leak" : "timeout");
+            _ = PersistBestAsync();
+        }
+
+        _hudLevel = _game.Level;
+        _hudScore = _game.Score;
+        _hudTime = _game.TimeLeft;
+        _hudBest = _game.BestScore;
+        _hudStatus = _game.Status;
+
+        StateHasChanged();
+    }
+
+    private void PlaySound(string kind)
+    {
+        IJSObjectReference? module = _module;
+        if (module is null)
+        {
+            return;
+        }
+
+        _ = InvokeSoundAsync(module, kind);
+    }
+
+    private static async Task InvokeSoundAsync(IJSObjectReference module, string kind)
+    {
+        try
+        {
+            await module.InvokeVoidAsync("playSound", kind);
+        }
+        catch (JSDisconnectedException)
+        {
+            // 页面已卸载，忽略。
+        }
+    }
+
+    private async Task PersistBestAsync()
+    {
+        IJSObjectReference? module = _module;
+        if (module is null)
+        {
+            return;
+        }
+
+        try
+        {
+            await module.InvokeVoidAsync("saveBest", _game.BestScore);
+        }
+        catch (JSDisconnectedException)
+        {
+            // 页面已卸载，忽略。
+        }
+    }
+
+    public async ValueTask DisposeAsync()
+    {
+        IJSObjectReference? module = _module;
+        _module = null;
+
+        if (module is not null)
+        {
+            try
+            {
+                await module.InvokeVoidAsync("dispose");
+                await module.DisposeAsync();
+            }
+            catch (JSDisconnectedException)
+            {
+                // 页面已卸载，忽略。
+            }
+        }
+
+        _selfReference?.Dispose();
+    }
+}
