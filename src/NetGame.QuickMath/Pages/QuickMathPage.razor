@@ -1,0 +1,90 @@
+@using NetGame.QuickMath.Game
+@implements IDisposable
+
+<PageTitle>霓虹速算 · C# 11 + WebAssembly</PageTitle>
+<main class="game">
+    <GameHeader Title="霓虹速算" Stats="Stats" />
+    <section class="board" aria-label="速算题目" tabindex="0" @onkeydown="OnKeyDown">
+        <div class="board-content">
+            <div class="eyebrow">60 秒挑战 · 加减乘混合</div>
+            <div class="timer-track"><div class="timer-fill" style="width: @(_game.SecondsLeft * 100 / 60)%"></div></div>
+            <div class="question" aria-live="polite">@_game.Question</div>
+            <div class="answers">
+                @for (int i = 0; i < 4; i++)
+                {
+                    int index = i;
+                    <button type="button" class="answer" disabled="@(_game.Status != QuickMathStatus.Playing)" @onclick="() => Choose(index)">
+                        <span class="key">@(i + 1)</span>@_game.Choices[i]
+                    </button>
+                }
+            </div>
+            <p class="feedback" aria-live="polite">@_game.Feedback</p>
+        </div>
+        @if (_game.Status == QuickMathStatus.Ready)
+        {
+            <GameOverlay Title="霓虹速算" ButtonText="开始挑战" OnAction="Start">
+                限时 60 秒 · 四选一作答 · 连续答对加分 · 答错扣 2 秒
+            </GameOverlay>
+        }
+        else if (_game.Status == QuickMathStatus.Over)
+        {
+            <GameOverlay Title="时间到！" IsOver="true" ButtonText="再来一局" OnAction="Start">
+                本次 @_game.Score 分 · 最佳 @_game.Best 分
+            </GameOverlay>
+        }
+    </section>
+    <footer class="game-footer">
+        <p class="hint">点击选项，或聚焦游戏区域后按数字键 1–4 · 每次答错扣 2 秒</p>
+        <button type="button" class="restart" @onclick="Start">重新开始</button>
+    </footer>
+</main>
+
+@code {
+    private readonly QuickMathGame _game = new();
+    private CancellationTokenSource? _timer;
+    private IReadOnlyList<StatItem> Stats => new StatItem[]
+    {
+        new("分数", _game.Score), new("剩余", $"{_game.SecondsLeft}s"), new("连对", _game.Streak), new("最佳", _game.Best)
+    };
+
+    private void Start()
+    {
+        _timer?.Cancel();
+        _timer?.Dispose();
+        _game.Start();
+        _timer = new CancellationTokenSource();
+        _ = RunClockAsync(_timer.Token);
+    }
+
+    private async Task RunClockAsync(CancellationToken token)
+    {
+        try
+        {
+            using var clock = new PeriodicTimer(TimeSpan.FromSeconds(1));
+            while (await clock.WaitForNextTickAsync(token))
+            {
+                await InvokeAsync(() =>
+                {
+                    if (token.IsCancellationRequested) return;
+                    _game.Advance(1);
+                    StateHasChanged();
+                });
+                if (_game.Status != QuickMathStatus.Playing) break;
+            }
+        }
+        catch (OperationCanceledException) { }
+    }
+
+    private void Choose(int index) => _game.Choose(index);
+
+    private void OnKeyDown(KeyboardEventArgs args)
+    {
+        if (args.Key is "1" or "2" or "3" or "4") Choose(args.Key[0] - '1');
+    }
+
+    public void Dispose()
+    {
+        _timer?.Cancel();
+        _timer?.Dispose();
+    }
+}

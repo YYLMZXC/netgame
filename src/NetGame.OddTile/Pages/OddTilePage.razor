@@ -1,0 +1,83 @@
+@using NetGame.OddTile.Game
+@implements IDisposable
+
+<PageTitle>霓虹异色方块 · C# 11 + WebAssembly</PageTitle>
+<main class="game">
+    <GameHeader Title="霓虹异色方块" Stats="Stats" />
+    <section class="board" aria-label="找异色方块">
+        <div class="board-content">
+            <p class="eyebrow">45 秒 · 3 次失误机会</p>
+            <div class="timer-track"><div class="timer-fill" style="width: @(_game.SecondsLeft * 100 / 45)%"></div></div>
+            <p class="prompt">哪块颜色不一样？</p>
+            <div class="tiles" style="--size: @_game.Size">
+                @for (int i = 0; i < _game.Size * _game.Size; i++)
+                {
+                    int index = i;
+                    <button type="button" class="tile" style="background: @(i == _game.OddIndex ? _game.OddColor : _game.TileColor)" disabled="@(_game.Status != OddTileStatus.Playing)" aria-label="第 @(i + 1) 块" @onclick="() => Pick(index)"></button>
+                }
+            </div>
+            <p class="feedback" aria-live="polite">@_game.Feedback</p>
+        </div>
+        @if (_game.Status == OddTileStatus.Ready)
+        {
+            <GameOverlay Title="霓虹异色方块" ButtonText="开始寻找" OnAction="Start">
+                找出颜色不同的一块 · 关卡越高，棋盘越大 · 三次选错或时间到即结束
+            </GameOverlay>
+        }
+        else if (_game.Status == OddTileStatus.Over)
+        {
+            <GameOverlay Title="挑战结束" IsOver="true" ButtonText="再来一局" OnAction="Start">
+                本次 @_game.Score 分，闯到第 @_game.Level 关 · 最佳 @_game.Best 分
+            </GameOverlay>
+        }
+    </section>
+    <footer class="game-footer">
+        <p class="hint">点击颜色稍有不同的一块 · 正确进入下一关</p>
+        <button type="button" class="restart" @onclick="Start">重新开始</button>
+    </footer>
+</main>
+
+@code {
+    private readonly OddTileGame _game = new();
+    private CancellationTokenSource? _timer;
+    private IReadOnlyList<StatItem> Stats => new StatItem[]
+    {
+        new("关卡", _game.Level), new("分数", _game.Score), new("剩余", $"{_game.SecondsLeft}s"), new("机会", _game.Lives), new("最佳", _game.Best)
+    };
+
+    private void Start()
+    {
+        _timer?.Cancel();
+        _timer?.Dispose();
+        _game.Start();
+        _timer = new CancellationTokenSource();
+        _ = RunClockAsync(_timer.Token);
+    }
+
+    private async Task RunClockAsync(CancellationToken token)
+    {
+        try
+        {
+            using var clock = new PeriodicTimer(TimeSpan.FromSeconds(1));
+            while (await clock.WaitForNextTickAsync(token))
+            {
+                await InvokeAsync(() =>
+                {
+                    if (token.IsCancellationRequested) return;
+                    _game.Advance(1);
+                    StateHasChanged();
+                });
+                if (_game.Status != OddTileStatus.Playing) break;
+            }
+        }
+        catch (OperationCanceledException) { }
+    }
+
+    private void Pick(int index) => _game.Pick(index);
+
+    public void Dispose()
+    {
+        _timer?.Cancel();
+        _timer?.Dispose();
+    }
+}

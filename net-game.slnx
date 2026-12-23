@@ -71,5 +71,7 @@
     <Project Path="src/NetGame.Battleship/NetGame.Battleship.csproj" />
     <Project Path="src/NetGame.Yahtzee/NetGame.Yahtzee.csproj" />
     <Project Path="src/NetGame.Flood/NetGame.Flood.csproj" />
+    <Project Path="src/NetGame.QuickMath/NetGame.QuickMath.csproj" />
+    <Project Path="src/NetGame.OddTile/NetGame.OddTile.csproj" />
   </Folder>
 </Solution>

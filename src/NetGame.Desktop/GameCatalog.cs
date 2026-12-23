@@ -80,5 +80,7 @@ public static class GameCatalog
         new("霓虹海战棋", "Battleship", 5268, "ship"),
         new("霓虹游艇骰子", "Yahtzee", 5269, "yahtzee"),
         new("霓虹色彩泛滥", "Flood", 5270, "flood"),
+        new("霓虹速算", "Quick Math", 5271, "quickmath"),
+        new("霓虹异色方块", "Odd Tile", 5272, "oddtile"),
     };
 }

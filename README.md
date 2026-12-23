@@ -1,6 +1,6 @@
 # 霓虹游戏桌面 · C# 11 + WebAssembly
 
-七十个**互相独立**的 Blazor WebAssembly 应用：一个仿手机桌面的启动器，加上六十九款各自可单独运行、单独部署的游戏。
+七十二个**互相独立**的 Blazor WebAssembly 应用：一个仿手机桌面的启动器，加上七十一款各自可单独运行、单独部署的游戏。
 
 | 项目 | 开发端口 | 作用 |
 | --- | --- | --- |
@@ -74,21 +74,23 @@
 | `src/NetGame.Battleship` | 5268 | 霓虹海战棋（自带规则引擎、渲染脚本、样式，布阵开火击沉敌舰，电脑带追猎 AI） |
 | `src/NetGame.Yahtzee` | 5269 | 霓虹游艇骰子（自带规则引擎、渲染脚本、样式，每回合三掷锁骰，13 类别计分） |
 | `src/NetGame.Flood` | 5270 | 霓虹色彩泛滥（自带规则引擎、渲染脚本、样式，左上角泛洪染色，25 步染满全盘） |
+| `src/NetGame.QuickMath` | 5271 | 霓虹速算（独立规则引擎、Blazor 界面，60 秒四选一心算，连对加分） |
+| `src/NetGame.OddTile` | 5272 | 霓虹异色方块（独立规则引擎、Blazor 界面，限时找异色格，逐级扩大棋盘） |
 | `src/NetGame.Shared` | — | 共享外壳：主题 CSS、顶部栏/浮层组件、存档与音效 JS 工具 |
 
-所有游戏规则都用 **C# 11** 编写并编译成 WebAssembly 在浏览器里跑，画面通过 Blazor JS 互操作绘制到 Canvas。六十九个引擎都不引用任何浏览器 API，可以脱离 WASM 在普通 .NET 里运行与测试。
+所有游戏规则都用 **C# 11** 编写并编译成 WebAssembly 在浏览器里跑。原有游戏通过 Blazor JS 互操作绘制到 Canvas；新增两款采用 Blazor 按钮界面。七十一个引擎都不引用任何浏览器 API，可以脱离 WASM 在普通 .NET 里运行与测试。
 
 ## 解耦说明
 
 - **共享外壳，不共享规则**：`NetGame.Shared` 是 Razor 类库，只提供主题样式、`GameHeader`/`GameOverlay` 组件和公共 JS（编号存档、滑音音效）。它不包含任何游戏逻辑，游戏项目引用它只为了少写重复的壳。
-- **游戏之间互不引用**：六十九款游戏彼此没有 ProjectReference，各自拥有 `csproj`、`Program.cs`、`index.html`、`wwwroot`、`Game/` 与独立的渲染脚本，删掉任意一个不影响其余项目。
+- **游戏之间互不引用**：七十一款游戏彼此没有 ProjectReference，各自拥有 `csproj`、`Program.cs`、`index.html`、`wwwroot` 与 `Game/`；原有游戏有独立渲染脚本，新增两款由 Blazor 组件渲染。删掉任意一个不影响其余项目。
 - **规则内聚**：每个游戏的引擎放在自己的 `Game/` 目录里，零浏览器依赖，可以脱离 WASM 在普通 .NET 里做断言测试。
-- **桌面数据驱动**：游戏清单集中在 `GameCatalog.cs`（名称、标签、端口、图标键），图标由 `AppIcon` 组件按 key 渲染；新增游戏只改清单一行并加一个图标分支。
+- **桌面数据驱动**：游戏清单集中在 `GameCatalog.cs`（名称、标签、端口、图标键），图标由 `AppIcon` 组件按 key 渲染；接入新游戏需在清单中加一行并添加对应图标分支。
 - **仍可独立发布**：共享库随项目一起编译，每个游戏依然能单独 `dotnet publish` 成静态站点。
 
 ## 快速开始
 
-七十个终端分别启动（也可用 `.run/` 里的七十个运行配置，JetBrains 系 IDE 会直接列出来）：
+可分别启动桌面与七十一款游戏（已有 `.run/` 配置覆盖原有七十个项目；新增两款可用下方命令启动）：
 
 ```powershell
 dotnet run --project src/NetGame.Desktop   # http://localhost:5200
@@ -161,7 +163,11 @@ dotnet run --project src/NetGame.Frogger # http://localhost:5267
 dotnet run --project src/NetGame.Battleship # http://localhost:5268
 dotnet run --project src/NetGame.Yahtzee # http://localhost:5269
 dotnet run --project src/NetGame.Flood # http://localhost:5270
+dotnet run --project src/NetGame.QuickMath # http://localhost:5271
+dotnet run --project src/NetGame.OddTile # http://localhost:5272
 ```
+
+新增玩法：**霓虹速算（5271）** 在 60 秒内选择四个答案之一；连对加分，答错扣 2 秒，点击或聚焦题目区域后按 1–4 作答。**霓虹异色方块（5272）** 在 45 秒内点出异色格；每三关扩大棋盘，选错三次或超时结束。两款均可点击「重新开始」。
 
 单独只想玩某一款时，直接开对应端口即可，不依赖桌面应用。
 
