@@ -1,0 +1,383 @@
+@using NetGame.Solitaire.Game
+@inject IJSRuntime JS
+@implements IAsyncDisposable
+
+<PageTitle>霓虹纸牌接龙 · C# 11 + WebAssembly</PageTitle>
+
+<main class="game">
+    <GameHeader Title="霓虹纸牌接龙" Stats="Stats" />
+
+    <section class="board">
+        <canvas class="board-canvas" @ref="_canvasRef"></canvas>
+
+        @if (_game.Status == SolitaireStatus.Ready)
+        {
+            <GameOverlay Title="霓虹纸牌接龙" ButtonText="发牌开始" OnAction="StartGame">
+            点牌堆抽牌，点任意一张亮牌选中、再点落点放下 · 列上按「点数小一、颜色相反」叠牌，空列只收 K · 四个收牌区从 A 起同花色往上收，凑满 52 张即通关
+            </GameOverlay>
+        }
+        else if (_game.Status == SolitaireStatus.Over)
+        {
+            <GameOverlay Title="全部收齐" IsOver="true" ButtonText="再来一局" OnAction="StartGame">
+            用时 <strong>@FormatTime(_game.TimeSeconds)</strong> · 步数 <strong>@_game.Moves</strong> · 最佳 <strong>@FormatBestTime</strong> / <strong>@FormatBestMoves</strong>
+                @if (_isNewRecord)
+                {
+                    <span class="record">刷新纪录！</span>
+                }
+            </GameOverlay>
+        }
+    </section>
+
+    <footer class="game-footer">
+        <p class="hint">点牌堆抽牌 · 选牌后点落点 · 点收牌区上牌 · A 自动收牌 · U 撤销 · R 重开</p>
+        <div class="pad">
+            <button type="button" class="pad-key" disabled="@(!_game.CanUndo)" @onclick="Undo">撤销</button>
+            <button type="button" class="pad-key" @onclick="AutoCollect">自动收牌</button>
+            <button type="button" class="pad-key pad-restart" @onclick="StartGame">重新开始</button>
+        </div>
+    </footer>
+</main>
+
+@code {
+    private IReadOnlyList<StatItem> Stats => new StatItem[]
+    {
+        new StatItem("用时", FormatTime(_game.TimeSeconds)),
+        new StatItem("步数", _game.Moves),
+        new StatItem("收牌", $"{_game.FoundationTotal}/52")
+    };
+
+    private string FormatBestTime => _game.BestSeconds == 0 ? "—" : FormatTime(_game.BestSeconds);
+
+    private string FormatBestMoves => _game.BestMoves == 0 ? "—" : _game.BestMoves.ToString();
+
+    private string FormatTime(int seconds)
+    {
+        int minutes = seconds / 60;
+        int rest = seconds % 60;
+        return $"{minutes}:{rest:00}";
+    }
+
+    private readonly SolitaireGame _game = new();
+
+    private ElementReference _canvasRef;
+    private IJSObjectReference? _module;
+    private DotNetObjectReference<SolitairePage>? _selfReference;
+
+    private bool _isNewRecord;
+    private bool _initialized;
+    private double _lastTimestamp;
+
+    private int _hudSeconds = -1;
+    private int _hudMoves = -1;
+    private int _hudFound = -1;
+    private int _hudBestTime = -1;
+    private int _hudBestMoves = -1;
+    private bool _hudCanUndo;
+    private SolitaireStatus _hudStatus = (SolitaireStatus)(-1);
+
+    protected override async Task OnAfterRenderAsync(bool firstRender)
+    {
+        if (!firstRender || _initialized)
+        {
+            return;
+        }
+
+        _initialized = true;
+        _selfReference = DotNetObjectReference.Create(this);
+
+        try
+        {
+            _module = await JS.InvokeAsync<IJSObjectReference>("import", "./js/solitaire.js");
+
+            int bestTime = await _module.InvokeAsync<int>("loadBestTime");
+            int bestMoves = await _module.InvokeAsync<int>("loadBestMoves");
+            _game.SetBest(bestTime, bestMoves);
+
+            await _module.InvokeVoidAsync("init", _canvasRef, _selfReference);
+        }
+        catch (JSException)
+        {
+            // 渲染脚本加载失败时保持界面可用。
+        }
+
+        SyncHud();
+    }
+
+    [JSInvokable]
+    public object OnFrame(double timestamp)
+    {
+        if (_lastTimestamp > 0 && timestamp > _lastTimestamp)
+        {
+            _game.Update((timestamp - _lastTimestamp) / 1000.0);
+        }
+
+        _lastTimestamp = timestamp;
+        SyncHud();
+        return BuildFrame(timestamp);
+    }
+
+    [JSInvokable]
+    public void OnCommand(string command)
+    {
+        if (_game.Status == SolitaireStatus.Ready && command != "start")
+        {
+            return;
+        }
+
+        if (command.StartsWith("foundation:", StringComparison.Ordinal))
+        {
+            if (int.TryParse(command.AsSpan(11), out int foundation))
+            {
+                HandleOutcome(_game.TapFoundation(foundation));
+            }
+
+            StateHasChanged();
+            return;
+        }
+
+        if (command.StartsWith("column:", StringComparison.Ordinal))
+        {
+            string[] parts = command.Split(':');
+            if (parts.Length == 3
+                && int.TryParse(parts[1], out int column)
+                && int.TryParse(parts[2], out int index))
+            {
+                HandleOutcome(_game.TapColumn(column, index));
+            }
+
+            StateHasChanged();
+            return;
+        }
+
+        switch (command)
+        {
+            case "start":
+            case "restart":
+                StartGame();
+                StateHasChanged();
+                break;
+            case "stock":
+                HandleOutcome(_game.TapStock());
+                StateHasChanged();
+                break;
+            case "waste":
+                HandleOutcome(_game.TapWaste());
+                StateHasChanged();
+                break;
+            case "undo":
+                Undo();
+                break;
+            case "auto":
+                AutoCollect();
+                break;
+        }
+    }
+
+    private void StartGame()
+    {
+        _game.Start();
+        _isNewRecord = false;
+        PlaySound("start");
+        SyncHud();
+    }
+
+    private void Undo()
+    {
+        if (!_game.Undo())
+        {
+            return;
+        }
+
+        PlaySound("undo");
+        SyncHud();
+    }
+
+    private void AutoCollect()
+    {
+        if (_game.Status != SolitaireStatus.Running)
+        {
+            return;
+        }
+
+        int collected = _game.AutoCollect();
+        if (collected == 0)
+        {
+            PlaySound("reject");
+            SyncHud();
+            return;
+        }
+
+        if (_game.Status == SolitaireStatus.Over)
+        {
+            CompleteGame();
+            return;
+        }
+
+        PlaySound("move");
+        SyncHud();
+    }
+
+    private void HandleOutcome(TapOutcome outcome)
+    {
+        switch (outcome)
+        {
+            case TapOutcome.Drawn:
+                PlaySound("draw");
+                break;
+            case TapOutcome.Recycled:
+                PlaySound("recycle");
+                break;
+            case TapOutcome.Selected:
+                PlaySound("select");
+                break;
+            case TapOutcome.Deselected:
+                PlaySound("select");
+                break;
+            case TapOutcome.Moved:
+                PlaySound("move");
+                break;
+            case TapOutcome.Flipped:
+                PlaySound("flip");
+                break;
+            case TapOutcome.Rejected:
+                PlaySound("reject");
+                break;
+            case TapOutcome.Completed:
+                CompleteGame();
+                return;
+            default:
+                return;
+        }
+
+        SyncHud();
+    }
+
+    private void CompleteGame()
+    {
+        PlaySound("win");
+        _isNewRecord = _game.IsNewTimeRecord || _game.IsNewMovesRecord;
+        _ = PersistBestAsync();
+        SyncHud();
+    }
+
+    private object BuildFrame(double timestamp)
+    {
+        var columns = new int[SolitaireGame.ColumnCount][];
+        var faceUp = new int[SolitaireGame.ColumnCount];
+        for (int c = 0; c < columns.Length; c++)
+        {
+            columns[c] = _game.Column(c).ToArray();
+            faceUp[c] = _game.FaceUpCount(c);
+        }
+
+        var foundations = new int[SolitaireGame.FoundationCount];
+        for (int f = 0; f < foundations.Length; f++)
+        {
+            foundations[f] = _game.FoundationTop(f);
+        }
+
+        return new
+        {
+            status = _game.Status.ToString().ToLowerInvariant(),
+            stock = _game.StockCount,
+            waste = _game.WasteTop,
+            wasteCount = _game.WasteCount,
+            foundations,
+            columns,
+            faceUp,
+            found = _game.FoundationTotal,
+            selectKind = _game.SelectKind,
+            selectColumn = _game.SelectColumn,
+            selectIndex = _game.SelectIndex,
+            seconds = _game.TimeSeconds,
+            moves = _game.Moves,
+            time = timestamp
+        };
+    }
+
+    private void SyncHud()
+    {
+        if (_hudSeconds == _game.TimeSeconds
+            && _hudMoves == _game.Moves
+            && _hudFound == _game.FoundationTotal
+            && _hudBestTime == _game.BestSeconds
+            && _hudBestMoves == _game.BestMoves
+            && _hudCanUndo == _game.CanUndo
+            && _hudStatus == _game.Status)
+        {
+            return;
+        }
+
+        _hudSeconds = _game.TimeSeconds;
+        _hudMoves = _game.Moves;
+        _hudFound = _game.FoundationTotal;
+        _hudBestTime = _game.BestSeconds;
+        _hudBestMoves = _game.BestMoves;
+        _hudCanUndo = _game.CanUndo;
+        _hudStatus = _game.Status;
+
+        StateHasChanged();
+    }
+
+    private void PlaySound(string kind)
+    {
+        IJSObjectReference? module = _module;
+        if (module is null)
+        {
+            return;
+        }
+
+        _ = InvokeSoundAsync(module, kind);
+    }
+
+    private static async Task InvokeSoundAsync(IJSObjectReference module, string kind)
+    {
+        try
+        {
+            await module.InvokeVoidAsync("playSound", kind);
+        }
+        catch (JSDisconnectedException)
+        {
+            // 页面已卸载，忽略。
+        }
+    }
+
+    private async Task PersistBestAsync()
+    {
+        IJSObjectReference? module = _module;
+        if (module is null)
+        {
+            return;
+        }
+
+        try
+        {
+            await module.InvokeVoidAsync("saveBest", _game.BestSeconds, _game.BestMoves);
+        }
+        catch (JSDisconnectedException)
+        {
+            // 页面已卸载，忽略。
+        }
+    }
+
+    public async ValueTask DisposeAsync()
+    {
+        IJSObjectReference? module = _module;
+        _module = null;
+
+        if (module is not null)
+        {
+            try
+            {
+                await module.InvokeVoidAsync("dispose");
+                await module.DisposeAsync();
+            }
+            catch (JSDisconnectedException)
+            {
+                // 页面已卸载，忽略。
+            }
+        }
+
+        _selfReference?.Dispose();
+    }
+}
