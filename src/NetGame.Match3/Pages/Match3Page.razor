@@ -1,0 +1,311 @@
+@using NetGame.Match3.Game
+@inject IJSRuntime JS
+@implements IAsyncDisposable
+
+<PageTitle>霓虹三消 · C# 11 + WebAssembly</PageTitle>
+
+<main class="game">
+    <GameHeader Title="霓虹三消" Stats="Stats" />
+
+    <section class="board">
+        <canvas class="board-canvas" @ref="_canvasRef"></canvas>
+
+        @if (_game.Status == Match3Status.Ready)
+        {
+            <GameOverlay Title="霓虹三消" ButtonText="开始游戏" OnAction="StartGame">
+            交换相邻两颗宝石，让三个或更多同色连成一线 · 每步一次机会，@Match3Game.StartMoves 步内冲高分
+            </GameOverlay>
+        }
+        else if (_game.Status == Match3Status.Over)
+        {
+            <GameOverlay Title="步数用尽" IsOver="true" ButtonText="再来一局" OnAction="Restart">
+            本局 <strong>@_game.Score</strong> 分 · 最高分 <strong>@_game.BestScore</strong>
+                @if (_isNewRecord)
+                {
+                    <span class="record">刷新纪录！</span>
+                }
+            </GameOverlay>
+        }
+    </section>
+
+    <footer class="game-footer">
+        <p class="hint">点两颗相邻宝石交换 · 也可直接拖动 · R 重新开始</p>
+        <div class="pad">
+            <button type="button" class="pad-key" @onclick="Restart">重新开始</button>
+        </div>
+    </footer>
+</main>
+
+@code {
+    private IReadOnlyList<StatItem> Stats => new StatItem[]
+    {
+        new StatItem("分数", _game.Score),
+        new StatItem("剩余步数", _game.Moves),
+        new StatItem("最高分", _game.BestScore == 0 ? "—" : _game.BestScore.ToString())
+    };
+
+    private readonly Match3Game _game = new();
+
+    private ElementReference _canvasRef;
+    private IJSObjectReference? _module;
+    private DotNetObjectReference<Match3Page>? _selfReference;
+
+    private double _lastTimestamp;
+    private double _accumulator;
+    private bool _isNewRecord;
+    private bool _initialized;
+
+    private int _hudScore = -1;
+    private int _hudMoves = -1;
+    private int _hudBest = -1;
+    private Match3Status _hudStatus = (Match3Status)(-1);
+
+    protected override async Task OnAfterRenderAsync(bool firstRender)
+    {
+        if (!firstRender || _initialized)
+        {
+            return;
+        }
+
+        _initialized = true;
+        _selfReference = DotNetObjectReference.Create(this);
+
+        try
+        {
+            _module = await JS.InvokeAsync<IJSObjectReference>("import", "./js/match3.js");
+
+            int best = await _module.InvokeAsync<int>("loadBest");
+            _game.SetBestScore(best);
+
+            await _module.InvokeVoidAsync("init", _canvasRef, _selfReference);
+        }
+        catch (JSException)
+        {
+            // 渲染脚本加载失败时保持界面可用。
+        }
+
+        SyncHud();
+    }
+
+    [JSInvokable]
+    public object OnFrame(double timestamp)
+    {
+        double delta = _lastTimestamp == 0 ? 0 : timestamp - _lastTimestamp;
+        _lastTimestamp = timestamp;
+
+        if (_game.Status == Match3Status.Running && _game.Phase != ResolvePhase.Idle)
+        {
+            _accumulator += Math.Min(delta, 100);
+
+            int guard = 0;
+            while (_accumulator >= 16.6667 && _game.Phase != ResolvePhase.Idle && guard < 12)
+            {
+                _accumulator -= 16.6667;
+                _game.Update(16.6667 / 1000.0);
+                guard++;
+            }
+        }
+        else
+        {
+            _accumulator = 0;
+        }
+
+        SyncHud();
+        return BuildFrame(timestamp);
+    }
+
+    [JSInvokable]
+    public void OnCommand(string command)
+    {
+        if (command.StartsWith("swap:", StringComparison.Ordinal))
+        {
+            string payload = command.Substring(5);
+            int split = payload.IndexOf(':');
+            if (split > 0
+                && int.TryParse(payload.Substring(0, split), out int a)
+                && int.TryParse(payload.Substring(split + 1), out int b))
+            {
+                Swap(a, b);
+            }
+
+            return;
+        }
+
+        switch (command)
+        {
+            case "restart":
+                Restart();
+                break;
+            case "start":
+                StartGame();
+                break;
+            case "auto-pause":
+                break;
+        }
+    }
+
+    private void Swap(int a, int b)
+    {
+        if (_game.Status == Match3Status.Ready)
+        {
+            StartGame();
+            return;
+        }
+
+        if (_game.Status != Match3Status.Running || _game.Phase != ResolvePhase.Idle)
+        {
+            return;
+        }
+
+        if (_game.TrySwap(a, b))
+        {
+            PlaySound("match");
+        }
+        else
+        {
+            PlaySound("bad");
+        }
+
+        SyncHud();
+    }
+
+    private void StartGame()
+    {
+        _game.Start();
+        _isNewRecord = false;
+        _accumulator = 0;
+        _lastTimestamp = 0;
+        PlaySound("start");
+        SyncHud();
+    }
+
+    private void Restart()
+    {
+        _game.Restart();
+        _isNewRecord = false;
+        _accumulator = 0;
+        _lastTimestamp = 0;
+        SyncHud();
+    }
+
+    private object BuildFrame(double timestamp)
+    {
+        int[] cells = new int[_game.CellCount];
+        for (int i = 0; i < cells.Length; i++)
+        {
+            cells[i] = _game.KindAt(i);
+        }
+
+        var clears = new List<int>(_game.Clears);
+        var falls = new List<object>(_game.Falls.Count);
+        foreach (GemFall fall in _game.Falls)
+        {
+            falls.Add(new { c = fall.Column, from = fall.FromRow, to = fall.ToRow, k = fall.Kind });
+        }
+
+        return new
+        {
+            cols = Match3Game.Columns,
+            rows = Match3Game.Rows,
+            status = _game.Status.ToString().ToLowerInvariant(),
+            phase = _game.Phase.ToString().ToLowerInvariant(),
+            progress = Math.Round(_game.PhaseProgress, 3),
+            swapA = _game.SwapA,
+            swapB = _game.SwapB,
+            score = _game.Score,
+            moves = _game.Moves,
+            chain = _game.Chain,
+            time = timestamp,
+            cells,
+            clears,
+            falls
+        };
+    }
+
+    private void SyncHud()
+    {
+        if (_hudScore == _game.Score
+            && _hudMoves == _game.Moves
+            && _hudBest == _game.BestScore
+            && _hudStatus == _game.Status)
+        {
+            return;
+        }
+
+        if (_game.Status == Match3Status.Over && _hudStatus != Match3Status.Over)
+        {
+            _isNewRecord = _game.IsNewRecord;
+            PlaySound("over");
+            _ = PersistBestAsync();
+        }
+
+        _hudScore = _game.Score;
+        _hudMoves = _game.Moves;
+        _hudBest = _game.BestScore;
+        _hudStatus = _game.Status;
+
+        StateHasChanged();
+    }
+
+    private void PlaySound(string kind)
+    {
+        IJSObjectReference? module = _module;
+        if (module is null)
+        {
+            return;
+        }
+
+        _ = InvokeSoundAsync(module, kind);
+    }
+
+    private static async Task InvokeSoundAsync(IJSObjectReference module, string kind)
+    {
+        try
+        {
+            await module.InvokeVoidAsync("playSound", kind);
+        }
+        catch (JSDisconnectedException)
+        {
+            // 页面已卸载，忽略。
+        }
+    }
+
+    private async Task PersistBestAsync()
+    {
+        IJSObjectReference? module = _module;
+        if (module is null)
+        {
+            return;
+        }
+
+        try
+        {
+            await module.InvokeVoidAsync("saveBest", _game.BestScore);
+        }
+        catch (JSDisconnectedException)
+        {
+            // 页面已卸载，忽略。
+        }
+    }
+
+    public async ValueTask DisposeAsync()
+    {
+        IJSObjectReference? module = _module;
+        _module = null;
+
+        if (module is not null)
+        {
+            try
+            {
+                await module.InvokeVoidAsync("dispose");
+                await module.DisposeAsync();
+            }
+            catch (JSDisconnectedException)
+            {
+                // 页面已卸载，忽略。
+            }
+        }
+
+        _selfReference?.Dispose();
+    }
+}

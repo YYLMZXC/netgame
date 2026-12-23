@@ -1,6 +1,6 @@
 # 霓虹游戏桌面 · C# 11 + WebAssembly
 
-十六个**互相独立**的 Blazor WebAssembly 应用：一个仿手机桌面的启动器，加上十六款各自可单独运行、单独部署的游戏。
+十七个**互相独立**的 Blazor WebAssembly 应用：一个仿手机桌面的启动器，加上十七款各自可单独运行、单独部署的游戏。
 
 | 项目 | 开发端口 | 作用 |
 | --- | --- | --- |
@@ -21,21 +21,22 @@
 | `src/NetGame.Jumper` | 5215 | 霓虹跳跃者（自带规则引擎、渲染脚本、样式） |
 | `src/NetGame.Puzzle` | 5216 | 霓虹数字华容道（自带规则引擎、渲染脚本、样式） |
 | `src/NetGame.Memory` | 5217 | 霓虹记忆翻牌（自带规则引擎、渲染脚本、样式） |
+| `src/NetGame.Match3` | 5218 | 霓虹三消（自带规则引擎、渲染脚本、样式） |
 | `src/NetGame.Shared` | — | 共享外壳：主题 CSS、顶部栏/浮层组件、存档与音效 JS 工具 |
 
-所有游戏规则都用 **C# 11** 编写并编译成 WebAssembly 在浏览器里跑，画面通过 Blazor JS 互操作绘制到 Canvas。十六个引擎都不引用任何浏览器 API，可以脱离 WASM 在普通 .NET 里运行与测试。
+所有游戏规则都用 **C# 11** 编写并编译成 WebAssembly 在浏览器里跑，画面通过 Blazor JS 互操作绘制到 Canvas。十七个引擎都不引用任何浏览器 API，可以脱离 WASM 在普通 .NET 里运行与测试。
 
 ## 解耦说明
 
 - **共享外壳，不共享规则**：`NetGame.Shared` 是 Razor 类库，只提供主题样式、`GameHeader`/`GameOverlay` 组件和公共 JS（编号存档、滑音音效）。它不包含任何游戏逻辑，游戏项目引用它只为了少写重复的壳。
-- **游戏之间互不引用**：十六款游戏彼此没有 ProjectReference，各自拥有 `csproj`、`Program.cs`、`index.html`、`wwwroot`、`Game/` 与独立的渲染脚本，删掉任意一个不影响其余项目。
+- **游戏之间互不引用**：十七款游戏彼此没有 ProjectReference，各自拥有 `csproj`、`Program.cs`、`index.html`、`wwwroot`、`Game/` 与独立的渲染脚本，删掉任意一个不影响其余项目。
 - **规则内聚**：每个游戏的引擎放在自己的 `Game/` 目录里，零浏览器依赖，可以脱离 WASM 在普通 .NET 里做断言测试。
 - **桌面数据驱动**：游戏清单集中在 `GameCatalog.cs`（名称、标签、端口、图标键），图标由 `AppIcon` 组件按 key 渲染；新增游戏只改清单一行并加一个图标分支。
 - **仍可独立发布**：共享库随项目一起编译，每个游戏依然能单独 `dotnet publish` 成静态站点。
 
 ## 快速开始
 
-十一个终端分别启动（也可用 `.run/` 里的十一个运行配置，JetBrains 系 IDE 会直接列出来）：
+十七个终端分别启动（也可用 `.run/` 里的十七个运行配置，JetBrains 系 IDE 会直接列出来）：
 
 ```powershell
 dotnet run --project src/NetGame.Desktop   # http://localhost:5200
@@ -55,6 +56,7 @@ dotnet run --project src/NetGame.Pac         # http://localhost:5214
 dotnet run --project src/NetGame.Jumper      # http://localhost:5215
 dotnet run --project src/NetGame.Puzzle      # http://localhost:5216
 dotnet run --project src/NetGame.Memory      # http://localhost:5217
+dotnet run --project src/NetGame.Match3      # http://localhost:5218
 ```
 
 单独只想玩某一款时，直接开对应端口即可，不依赖桌面应用。
@@ -249,12 +251,24 @@ dotnet build net-game.slnx
 | `R` / `Enter` | 重新开始当前难度 |
 | 底部「4×3 / 4×4 / 5×4」 | 切换难度并重新开局 |
 
-十六款游戏都有屏幕按钮，手机可直接玩；最高分与最佳成绩各自保存在浏览器 `localStorage`。
+### 霓虹三消（5218）
+
+8×8 棋盘、6 种宝石，30 步内冲高分。点选或拖动交换相邻两颗宝石，三个及以上同色连成一线即消除；消除后上方宝石下落、顶部补新宝石，继续连成三连会形成连锁并按倍率追加分数。死锁时自动重排棋盘。
+
+| 输入 | 行为 |
+| --- | --- |
+| 点两颗相邻宝石 | 交换，形不成三连则自动换回 |
+| 直接拖动宝石 | 往四个方向中的任意一侧滑动交换 |
+| `↑ ↓ ← →` | 以当前选中格朝该方向交换 |
+| `R` | 重新开始 |
+| 底部「重新开始」 | 重新开始 |
+
+十七款游戏都有屏幕按钮，手机可直接玩；最高分与最佳成绩各自保存在浏览器 `localStorage`。
 
 ## 目录结构
 
 ```
-net-game.slnx                     # 十二个项目组成的解决方案
+net-game.slnx                     # 十八个项目组成的解决方案
 .run/
 ├── Desktop-Run.run.xml           # 运行桌面
 ├── Snake-Run.run.xml             # 运行贪吃蛇
@@ -273,6 +287,7 @@ net-game.slnx                     # 十二个项目组成的解决方案
 ├── Jumper-Run.run.xml            # 运行跳跃者
 ├── Puzzle-Run.run.xml            # 运行华容道
 ├── Memory-Run.run.xml            # 运行记忆翻牌
+├── Match3-Run.run.xml            # 运行三消
 └── SnakeWasm-Build.run.xml       # 编译整个解决方案
 src/
 ├── NetGame.Shared/               # 共享 Razor 类库（无游戏规则）
@@ -375,17 +390,23 @@ src/
     │   └── PuzzleGame.cs         # 三档棋盘、滑动判定、合法步打乱、最少步数
     ├── Pages/PuzzlePage.razor(.css)  # 页面、HUD、覆盖层、方向与尺寸按钮
     └── wwwroot/js/puzzle.js      # 方块绘制、点击命中、键盘、存档、音效
-└── NetGame.Memory/               # 记忆翻牌应用
+├── NetGame.Memory/               # 记忆翻牌应用
+│   ├── Game/                     # 纯 C# 规则引擎
+│   │   ├── MemoryTypes.cs        # GameStatus / CardState / MemoryCard
+│   │   └── MemoryGame.cs         # 三档牌面、翻牌配对、盖回计时、最少步数
+│   ├── Pages/MemoryPage.razor(.css)  # 页面、HUD、覆盖层、难度按钮
+│   └── wwwroot/js/memory.js      # 牌面绘制、点击命中、倒计时提示、存档、音效
+└── NetGame.Match3/               # 三消应用
     ├── Game/                     # 纯 C# 规则引擎
-    │   ├── MemoryTypes.cs        # GameStatus / CardState / MemoryCard
-    │   └── MemoryGame.cs         # 三档牌面、翻牌配对、盖回计时、最少步数
-    ├── Pages/MemoryPage.razor(.css)  # 页面、HUD、覆盖层、难度按钮
-    └── wwwroot/js/memory.js      # 牌面绘制、点击命中、倒计时提示、存档、音效
+    │   ├── Match3Types.cs        # Match3Status / ResolvePhase / GemFall
+    │   └── Match3Game.cs         # 棋盘生成、交换判定、消除、下落补位、连锁计分、洗牌
+    ├── Pages/Match3Page.razor(.css)  # 页面、HUD、覆盖层、重新开始
+    └── wwwroot/js/match3.js      # 宝石绘制、交换/消除/下落插值、点击与拖动、存档、音效
 ```
 
 ## 架构要点
 
-1. **规则与渲染分离**：`SnakeGame` / `TetrisGame` / `Game2048` / `BreakoutGame` / `MinesweeperGame` / `SlicerGame` / `BubbleGame` / `GalaxianGame` / `FlappyGame` / `TankGame` / `PongGame` / `SokobanGame` / `PacGame` / `JumperGame` / `PuzzleGame` / `MemoryGame` 只暴露状态与命令（`Start`、`Step`、`MoveLeft`、`Rotate`、`Move`、`Launch`、`Reveal`、`Slice`、`Shoot`、`Flap`、`TogglePause` 等），不引用 JS、DOM 或 Blazor。
+1. **规则与渲染分离**：`SnakeGame` / `TetrisGame` / `Game2048` / `BreakoutGame` / `MinesweeperGame` / `SlicerGame` / `BubbleGame` / `GalaxianGame` / `FlappyGame` / `TankGame` / `PongGame` / `SokobanGame` / `PacGame` / `JumperGame` / `PuzzleGame` / `MemoryGame` / `Match3Game` 只暴露状态与命令（`Start`、`Step`、`MoveLeft`、`Rotate`、`Move`、`Launch`、`Reveal`、`Slice`、`Shoot`、`Flap`、`TogglePause` 等），不引用 JS、DOM 或 Blazor。
 2. **单次互操作往返**：动作类游戏每帧给 JS 一份渲染数据，JS 调用 `OnFrame(timestamp)` 后直接用返回值绘制，避免每帧多次跨语言调用；方块坠落还复用同一帧数据画 NEXT 预览。数字合并没有计时循环，只在开局与每次滑动时往返一次。
 3. **固定步长累加器**：贪吃蛇、方块坠落、打砖块以固定步长累加真实时间，单帧最多补偿 100~250ms，掉帧或切回页面时不会瞬移。
 4. **输入与 UI 节流**：键盘/触摸在 JS 侧采集后转成命令字符串或按键位掩码交给 C#；HUD 只在分数、最高分、等级/生命、状态变化时 `StateHasChanged`，其余帧只画 Canvas。
@@ -407,11 +428,12 @@ src/
 20. **记忆翻牌的两个计时**：翻错牌后不是立刻盖回，而是给规则层一个 0.7 秒的翻回倒计时，倒计时内拒绝一切翻牌输入，避免玩家趁盖回前连点第三张；用时只在 `Running` 状态累加，暂停/结束自然停止。
 21. **生命周期管理**：`DotNetObjectReference`、`ResizeObserver`、键盘/指针监听在 `DisposeAsync` 与 JS `dispose()` 中成对释放；页面隐藏时自动暂停。
 22. **单页应用不带路由**：每个应用只有一个组件，`App.razor` 直接渲染页面组件，宿主 `index.html` 开启 SPA fallback 保证根路径可用。
-23. **共享外壳的边界**：主题样式、顶部栏、浮层、编号存档与滑音封装进 `NetGame.Shared`，游戏只保留自己的引擎、Canvas 渲染与关卡手感；共享库升级一次，十六款游戏同步生效。页面脚本通过 `/_content/NetGame.Shared/js/common.js` 引入公共工具，主题样式同样走 `_content` 静态资源，不再各自复制一份。
+23. **共享外壳的边界**：主题样式、顶部栏、浮层、编号存档与滑音封装进 `NetGame.Shared`，游戏只保留自己的引擎、Canvas 渲染与关卡手感；共享库升级一次，十七款游戏同步生效。页面脚本通过 `/_content/NetGame.Shared/js/common.js` 引入公共工具，主题样式同样走 `_content` 静态资源，不再各自复制一份。
+24. **三消的阶段化结算**：交换、消除、下落三段各有计时，规则层用 `ResolvePhase` 暴露当前阶段和进度，JS 只按进度做插值（交换时两颗宝石互换位置、消除时缩小淡出、下落时按 `GemFall` 的起止行滑落），所以一次连锁的每一步都能看清。交换后先检测三连再决定是否扣步，扣步只发生在真正成立的交换上；消除后从底部往上压实并补新宝石，新宝石的起始行取负值，看起来就是从棋盘外落进来。死锁检测对每一对相邻格做一次「假交换 + 匹配扫描 + 换回」，发现没有可消除的交换就重排现有宝石。
 
 ## 构建与发布
 
-十一个应用独立发布，产出各自的静态站点：
+十七个应用独立发布，产出各自的静态站点：
 
 ```powershell
 dotnet publish src/NetGame.Desktop -c Release -o publish/desktop
@@ -431,12 +453,13 @@ dotnet publish src/NetGame.Pac     -c Release -o publish/pac
 dotnet publish src/NetGame.Jumper  -c Release -o publish/jumper
 dotnet publish src/NetGame.Puzzle  -c Release -o publish/puzzle
 dotnet publish src/NetGame.Memory  -c Release -o publish/memory
+dotnet publish src/NetGame.Match3  -c Release -o publish/match3
 ```
 
 每个 `publish/*/wwwroot` 都可以单独部署到任意静态托管；部署到不同域名时，记得同步修改 `Home.razor` 里的跳转地址与各游戏页的「← 桌面」链接。若需要更快的启动速度，可安装 `wasm-tools` workload 后加 `-p RunAOTCompilation=true`。
 
 ## 已验证内容
 
-- **规则层**（临时校验工程，直接引用引擎源码）：贪吃蛇 27 + 方块坠落 37 + 数字合并 30 + 打砖块 31 + 扫雷 29 + 切水果 27 + 泡泡龙 29 + 小蜜蜂 27 + 像素鸟 23 + 坦克大战 27 + 乒乓 28 + 推箱子 75 + 吃豆人 34 + 跳跃者 28 + 华容道 36 + 记忆翻牌 40 项断言全部通过。乒乓覆盖开球蓄力、挡板上限夹紧、指针瞄准靠拢、接球反弹与提速、球不出上下边界、失分归属、7 分制结束与胜负标记、暂停冻结、纪录只升不降、重开归零；推箱子用广度优先搜索逐关验证有解并比对最短步数，另覆盖撞墙、箱子顶墙、撤销回退、过关判定、关卡推进与纪录规则；吃豆人覆盖格子推进、撞墙停步、反向掉头、吃豆计分、能量豆触发追猎、幽灵追击与掉命复活、暂停冻结、吃光豆子过关、过关进下一关与最高分保护；跳跃者覆盖重力与最大下落速度、踩板弹起、左右移动与穿屏、镜头跟随、踏板持续生成与清理、脆踏板被踩碎、自动爬升得分、掉落判负与最高分保护；华容道用广度优先搜索求出 3×3 打乱局面的最短解并回放验证完成判定，另覆盖非相邻不可滑、方向语义、三档棋盘的可解性、纪录独立与重开；记忆翻牌覆盖翻牌配对、错配停留期内拒绝输入、自动盖回、计时只在游戏中累加、三档难度与纪录独立、重开归零。
-- **构建**：`dotnet build net-game.slnx` 0 警告 0 错误，十七个应用均产出 `bin/Debug/net11.0/wwwroot`，共享资源位于 `_content/NetGame.Shared/`。
-- **浏览器实测**：桌面（5200）图标分别跳到 5201/5202/5203/5205/5206/5207/5208/5209/5210/5211/5212/5213/5214/5215/5216/5217，图标由 `GameCatalog` + `AppIcon` 渲染，16 个都正常；重构后再验证贪吃蛇、打砖块、切水果、坦克大战：顶部栏统计、开始浮层按钮、点击进入对局都正常，控制台无报错；游戏页「← 桌面」可返回；扫雷 9×9 棋盘、右键插旗、切中级；切水果挥砍计分；泡泡龙瞄准发射；小蜜蜂移动开火；像素鸟扇翅穿管；乒乓开球与挡板跟随；推箱子格子渲染与方向键移动；吃豆人迷宫渲染、方向键移动与吃豆计分；跳跃者踏板渲染、方向键移动、分数增长与掉落结束；华容道 4×4 方块渲染、点击滑动与步数统计；记忆翻牌牌面渲染、点击翻开与步数统计，控制台均无报错。
+- **规则层**（临时校验工程，直接引用引擎源码）：贪吃蛇 27 + 方块坠落 37 + 数字合并 30 + 打砖块 31 + 扫雷 29 + 切水果 27 + 泡泡龙 29 + 小蜜蜂 27 + 像素鸟 23 + 坦克大战 27 + 乒乓 28 + 推箱子 75 + 吃豆人 34 + 跳跃者 28 + 华容道 36 + 记忆翻牌 40 + 三消 27 项断言全部通过。乒乓覆盖开球蓄力、挡板上限夹紧、指针瞄准靠拢、接球反弹与提速、球不出上下边界、失分归属、7 分制结束与胜负标记、暂停冻结、纪录只升不降、重开归零；推箱子用广度优先搜索逐关验证有解并比对最短步数，另覆盖撞墙、箱子顶墙、撤销回退、过关判定、关卡推进与纪录规则；吃豆人覆盖格子推进、撞墙停步、反向掉头、吃豆计分、能量豆触发追猎、幽灵追击与掉命复活、暂停冻结、吃光豆子过关、过关进下一关与最高分保护；跳跃者覆盖重力与最大下落速度、踩板弹起、左右移动与穿屏、镜头跟随、踏板持续生成与清理、脆踏板被踩碎、自动爬升得分、掉落判负与最高分保护；华容道用广度优先搜索求出 3×3 打乱局面的最短解并回放验证完成判定，另覆盖非相邻不可滑、方向语义、三档棋盘的可解性、纪录独立与重开；记忆翻牌覆盖翻牌配对、错配停留期内拒绝输入、自动盖回、计时只在游戏中累加、三档难度与纪录独立、重开归零；三消覆盖 25 副随机棋盘无初始三连且必有可用交换、无三连交换被拒绝且棋盘/步数/分数不变、非相邻与同格交换被拒绝、成功交换扣步、动画阶段拒绝输入、四连额外计分、重力补位形成连锁、结算后棋盘补满无残留三连、步数用尽结算并刷新最高分、死锁棋盘洗牌后可玩、最高分只升不降。
+- **构建**：`dotnet build net-game.slnx` 0 警告 0 错误，十八个应用均产出 `bin/Debug/net11.0/wwwroot`，共享资源位于 `_content/NetGame.Shared/`。
+- **浏览器实测**：桌面（5200）图标分别跳到 5201/5202/5203/5205/5206/5207/5208/5209/5210/5211/5212/5213/5214/5215/5216/5217/5218，图标由 `GameCatalog` + `AppIcon` 渲染，17 个都正常；重构后再验证贪吃蛇、打砖块、切水果、坦克大战：顶部栏统计、开始浮层按钮、点击进入对局都正常，控制台无报错；游戏页「← 桌面」可返回；扫雷 9×9 棋盘、右键插旗、切中级；切水果挥砍计分；泡泡龙瞄准发射；小蜜蜂移动开火；像素鸟扇翅穿管；乒乓开球与挡板跟随；推箱子格子渲染与方向键移动；吃豆人迷宫渲染、方向键移动与吃豆计分；跳跃者踏板渲染、方向键移动、分数增长与掉落结束；华容道 4×4 方块渲染、点击滑动与步数统计；记忆翻牌牌面渲染、点击翻开与步数统计；三消 8×8 宝石渲染、点击相邻格交换后步数从 30 降到 27 且分数增长到 135，控制台均无报错。
