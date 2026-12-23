@@ -76,5 +76,9 @@ public static class GameCatalog
         new("霓虹抓娃娃机", "ClawMachine", 5264, "claw"),
         new("霓虹跳一跳", "JumpJump", 5265, "hop"),
         new("霓虹颠球", "Juggle", 5266, "juggle"),
+        new("霓虹青蛙过河", "Frogger", 5267, "frog"),
+        new("霓虹海战棋", "Battleship", 5268, "ship"),
+        new("霓虹游艇骰子", "Yahtzee", 5269, "yahtzee"),
+        new("霓虹色彩泛滥", "Flood", 5270, "flood"),
     };
 }

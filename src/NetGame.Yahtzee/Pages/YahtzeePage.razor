@@ -1,0 +1,271 @@
+@using NetGame.Yahtzee.Game
+@inject IJSRuntime JS
+@implements IAsyncDisposable
+
+<PageTitle>霓虹游艇骰子 · C# 11 + WebAssembly</PageTitle>
+
+<main class="game">
+    <GameHeader Title="霓虹游艇骰子" Stats="Stats" />
+
+    <section class="board">
+        <canvas class="board-canvas" @ref="_canvasRef"></canvas>
+
+        @if (_game.Status == YahtzeeGame.YzStatus.Ready)
+        {
+            <GameOverlay Title="准备掷骰" IsOver="false" ButtonText="开始游戏" OnAction="StartGame">
+                每回合最多掷 3 次 · 点击骰子锁定保留 · 13 个类别各计分一次
+            </GameOverlay>
+        }
+        else if (_game.Status == YahtzeeGame.YzStatus.Over)
+        {
+            <GameOverlay Title="本局结束" IsOver="false" ButtonText="再来一局" OnAction="StartGame">
+                总分 <strong>@_game.Total</strong> · 最佳 <strong>@_game.Best</strong>
+                @if (_game.IsNewBest)
+                {
+                    <span class="record">刷新纪录！</span>
+                }
+            </GameOverlay>
+        }
+    </section>
+
+    <section class="scorecard">
+        <div class="score-grid">
+            @for (int i = 0; i < YahtzeeGame.CategoryCount; i++)
+            {
+                int category = i;
+                int? used = _game.Scores[category];
+                int? preview = _game.Preview(category);
+                bool canScore = _game.Status == YahtzeeGame.YzStatus.Playing && _game.HasRolled && used is null;
+                <button type="button"
+                        class="score-cell @(used is not null ? "is-used" : "") @(canScore && preview > 0 ? "is-hot" : "")"
+                        disabled="@(!canScore)"
+                        @onclick="() => ScoreCategory(category)">
+                    <span class="score-name">@YahtzeeGame.CategoryNames[category]</span>
+                    <span class="score-value">@(used is not null ? used.ToString() : preview is not null ? preview.ToString() : "—")</span>
+                </button>
+            }
+            <div class="score-cell bonus-cell">
+                <span class="score-name">上区奖励 (≥63)</span>
+                <span class="score-value">@(_game.Bonus > 0 ? "+35" : $"{_game.UpperSum}/63")</span>
+            </div>
+        </div>
+    </section>
+
+    <footer class="game-footer">
+        <p class="hint">空格 / R 掷骰 · 点击骰子或按 1–5 锁定 · 点击类别计分 · Esc 重开</p>
+        <div class="pad">
+            <button type="button" class="pad-key pad-roll"
+                    disabled="@(_game.Status != YahtzeeGame.YzStatus.Playing || _game.RollsLeft <= 0)"
+                    @onclick='() => SendCommand("roll")'>
+                掷骰（剩 @_game.RollsLeft 次）
+            </button>
+            <button type="button" class="pad-key pad-restart" @onclick="StartGame">重新开始</button>
+        </div>
+    </footer>
+</main>
+
+@code {
+    private IReadOnlyList<StatItem> Stats => new StatItem[]
+    {
+        new StatItem("回合", $"{_game.Round}/{YahtzeeGame.CategoryCount}"),
+        new StatItem("总分", _game.Total),
+        new StatItem("最佳", _game.Best == 0 ? "—" : $"{_game.Best}")
+    };
+
+    private readonly YahtzeeGame _game = new();
+
+    private ElementReference _canvasRef;
+    private IJSObjectReference? _module;
+    private DotNetObjectReference<YahtzeePage>? _selfReference;
+
+    private bool _initialized;
+    private int _lastPersistedBest;
+
+    protected override async Task OnAfterRenderAsync(bool firstRender)
+    {
+        if (!firstRender || _initialized)
+        {
+            return;
+        }
+
+        _initialized = true;
+        _selfReference = DotNetObjectReference.Create(this);
+
+        try
+        {
+            _module = await JS.InvokeAsync<IJSObjectReference>("import", "./js/yahtzee.js");
+            int saved = await _module.InvokeAsync<int>("loadBest");
+            _game.SetBest(saved);
+            _lastPersistedBest = saved;
+            await _module.InvokeVoidAsync("init", _canvasRef, _selfReference);
+        }
+        catch (JSException)
+        {
+            // 渲染脚本加载失败时保持界面可用。
+        }
+    }
+
+    [JSInvokable]
+    public object OnFrame(double timestamp)
+    {
+        PersistBestIfIncreased();
+
+        return new
+        {
+            status = _game.Status.ToString(),
+            dice = _game.Dice.ToArray(),
+            held = _game.Held.ToArray(),
+            hasRolled = _game.HasRolled,
+            rollsLeft = _game.RollsLeft,
+            fieldWidth = 500,
+            fieldHeight = 120
+        };
+    }
+
+    [JSInvokable]
+    public void OnCommand(string command)
+    {
+        switch (command)
+        {
+            case "roll":
+                _game.Roll();
+                PlaySound("roll");
+                break;
+            case "start":
+                if (_game.Status != YahtzeeGame.YzStatus.Playing)
+                {
+                    StartGame();
+                }
+                else if (_game.RollsLeft > 0)
+                {
+                    _game.Roll();
+                    PlaySound("roll");
+                }
+                break;
+            case "restart":
+                StartGame();
+                break;
+            default:
+                if (command.StartsWith("hold:", StringComparison.Ordinal)
+                    && int.TryParse(command.AsSpan(5), out int holdIndex))
+                {
+                    _game.ToggleHold(holdIndex);
+                    if (_game.LastEvent == YahtzeeGame.YzEvent.Hold)
+                    {
+                        PlaySound("hold");
+                    }
+                }
+                else if (command.StartsWith("score:", StringComparison.Ordinal)
+                    && int.TryParse(command.AsSpan(6), out int scoreIndex))
+                {
+                    ScoreCategory(scoreIndex);
+                }
+                break;
+        }
+
+        StateHasChanged();
+    }
+
+    private void ScoreCategory(int category)
+    {
+        _game.ScoreCategory(category);
+        switch (_game.LastEvent)
+        {
+            case YahtzeeGame.YzEvent.Yahtzee:
+                PlaySound("yahtzee");
+                break;
+            case YahtzeeGame.YzEvent.Score:
+                PlaySound("score");
+                break;
+            case YahtzeeGame.YzEvent.Finish:
+                PlaySound("finish");
+                break;
+        }
+
+        StateHasChanged();
+    }
+
+    private void SendCommand(string command)
+    {
+        OnCommand(command);
+    }
+
+    private void StartGame()
+    {
+        _game.Start();
+        PlaySound("start");
+    }
+
+    private void PersistBestIfIncreased()
+    {
+        if (_game.Best <= _lastPersistedBest)
+        {
+            return;
+        }
+
+        _lastPersistedBest = _game.Best;
+        _ = PersistBestAsync();
+    }
+
+    private void PlaySound(string kind)
+    {
+        IJSObjectReference? module = _module;
+        if (module is null)
+        {
+            return;
+        }
+
+        _ = InvokeSoundAsync(module, kind);
+    }
+
+    private static async Task InvokeSoundAsync(IJSObjectReference module, string kind)
+    {
+        try
+        {
+            await module.InvokeVoidAsync("playSound", kind);
+        }
+        catch (JSDisconnectedException)
+        {
+            // 页面已卸载，忽略。
+        }
+    }
+
+    private async Task PersistBestAsync()
+    {
+        IJSObjectReference? module = _module;
+        if (module is null)
+        {
+            return;
+        }
+
+        try
+        {
+            await module.InvokeVoidAsync("saveBest", _game.Best);
+        }
+        catch (JSDisconnectedException)
+        {
+            // 页面已卸载，忽略。
+        }
+    }
+
+    public async ValueTask DisposeAsync()
+    {
+        IJSObjectReference? module = _module;
+        _module = null;
+
+        if (module is not null)
+        {
+            try
+            {
+                await module.InvokeVoidAsync("dispose");
+                await module.DisposeAsync();
+            }
+            catch (JSDisconnectedException)
+            {
+                // 页面已卸载，忽略。
+            }
+        }
+
+        _selfReference?.Dispose();
+    }
+}

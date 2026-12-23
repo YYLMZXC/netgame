@@ -1,0 +1,288 @@
+@using NetGame.Frogger.Game
+@inject IJSRuntime JS
+@implements IAsyncDisposable
+
+<PageTitle>霓虹青蛙过河 · C# 11 + WebAssembly</PageTitle>
+
+<main class="game">
+    <GameHeader Title="霓虹青蛙过河" Stats="Stats" />
+
+    <section class="board">
+        <canvas class="board-canvas" @ref="_canvasRef"></canvas>
+
+        @if (_game.Status == FroggerGame.FgStatus.Ready)
+        {
+            <GameOverlay Title="准备过河" IsOver="false" ButtonText="开始游戏" OnAction="StartGame">
+                方向键 / 滑动屏幕移动 · 躲开车流、踩稳原木 · 抵达对岸得分
+            </GameOverlay>
+        }
+        else if (_game.Status == FroggerGame.FgStatus.Over)
+        {
+            <GameOverlay Title="青蛙倒下了" IsOver="true" ButtonText="再来一局" OnAction="StartGame">
+                得分 <strong>@_game.Score</strong> · 最佳 <strong>@_game.Best</strong>
+                @if (_game.IsNewBest)
+                {
+                    <span class="record">刷新纪录！</span>
+                }
+            </GameOverlay>
+        }
+    </section>
+
+    <footer class="game-footer">
+        <p class="hint">方向键 / WASD 或滑动屏幕移动 · 空格开始 · Esc 重开</p>
+        <div class="pad">
+            <span></span>
+            <button type="button" class="pad-key" disabled="@(_game.Status != FroggerGame.FgStatus.Playing)" @onclick='() => SendCommand("up")'>↑</button>
+            <span></span>
+            <button type="button" class="pad-key" disabled="@(_game.Status != FroggerGame.FgStatus.Playing)" @onclick='() => SendCommand("left")'>←</button>
+            <button type="button" class="pad-key" disabled="@(_game.Status != FroggerGame.FgStatus.Playing)" @onclick='() => SendCommand("down")'>↓</button>
+            <button type="button" class="pad-key" disabled="@(_game.Status != FroggerGame.FgStatus.Playing)" @onclick='() => SendCommand("right")'>→</button>
+            <button type="button" class="pad-key pad-restart" @onclick="StartGame">重新开始</button>
+        </div>
+    </footer>
+</main>
+
+@code {
+    private IReadOnlyList<StatItem> Stats => new StatItem[]
+    {
+        new StatItem("得分", _game.Score),
+        new StatItem("生命", _game.Lives),
+        new StatItem("关卡", _game.Level),
+        new StatItem("最佳", _game.Best == 0 ? "—" : $"{_game.Best}")
+    };
+
+    private readonly FroggerGame _game = new();
+
+    private ElementReference _canvasRef;
+    private IJSObjectReference? _module;
+    private DotNetObjectReference<FroggerPage>? _selfReference;
+
+    private bool _initialized;
+    private int _lastPersistedBest;
+    private double _lastTs;
+
+    private int _hudScore = -1;
+    private int _hudLives = -1;
+    private int _hudLevel = -1;
+    private FroggerGame.FgStatus _hudStatus = FroggerGame.FgStatus.Ready;
+
+    protected override async Task OnAfterRenderAsync(bool firstRender)
+    {
+        if (!firstRender || _initialized)
+        {
+            return;
+        }
+
+        _initialized = true;
+        _selfReference = DotNetObjectReference.Create(this);
+
+        try
+        {
+            _module = await JS.InvokeAsync<IJSObjectReference>("import", "./js/frogger.js");
+            int saved = await _module.InvokeAsync<int>("loadBest");
+            _game.SetBest(saved);
+            _lastPersistedBest = saved;
+            await _module.InvokeVoidAsync("init", _canvasRef, _selfReference);
+        }
+        catch (JSException)
+        {
+            // 渲染脚本加载失败时保持界面可用。
+        }
+    }
+
+    [JSInvokable]
+    public object OnFrame(double timestamp)
+    {
+        double dt = 0;
+        if (_lastTs > 0)
+        {
+            dt = Math.Min(0.05, (timestamp - _lastTs) / 1000.0);
+        }
+        _lastTs = timestamp;
+
+        _game.Update(dt);
+        SyncHud();
+        PersistBestIfIncreased();
+
+        if (_game.LastEvent == FroggerGame.FgEvent.Die)
+        {
+            PlaySound("die");
+        }
+
+        var lanes = new object[FroggerGame.Rows];
+        var slots = new double[5];
+        for (int i = 0; i < 5; i++)
+        {
+            slots[i] = FroggerGame.SlotCenterX(i);
+        }
+        for (int row = 0; row < FroggerGame.Rows; row++)
+        {
+            var movers = new List<object>();
+            foreach (FroggerGame.Mover mover in _game.GetLane(row))
+            {
+                movers.Add(new { x = mover.X, length = mover.Length, variant = mover.Variant });
+            }
+            lanes[row] = new { kind = FroggerGame.KindOf(row).ToString(), movers };
+        }
+
+        return new
+        {
+            status = _game.Status.ToString(),
+            frogX = _game.FrogX,
+            frogY = _game.FrogY,
+            frogRadius = FroggerGame.FrogRadius,
+            homes = _game.Homes,
+            fieldWidth = FroggerGame.FieldWidth,
+            fieldHeight = FroggerGame.FieldHeight,
+            cell = FroggerGame.Cell,
+            lanes,
+            slots
+        };
+    }
+
+    [JSInvokable]
+    public void OnCommand(string command)
+    {
+        switch (command)
+        {
+            case "up":
+                MoveFrog(0, -1);
+                break;
+            case "down":
+                MoveFrog(0, 1);
+                break;
+            case "left":
+                MoveFrog(-1, 0);
+                break;
+            case "right":
+                MoveFrog(1, 0);
+                break;
+            case "start":
+                if (_game.Status != FroggerGame.FgStatus.Playing)
+                {
+                    StartGame();
+                }
+                break;
+            case "restart":
+                StartGame();
+                break;
+        }
+
+        SyncHud();
+        StateHasChanged();
+    }
+
+    private void SendCommand(string command)
+    {
+        OnCommand(command);
+    }
+
+    private void MoveFrog(int dx, int dy)
+    {
+        _game.Move(dx, dy);
+        switch (_game.LastEvent)
+        {
+            case FroggerGame.FgEvent.Hop:
+                PlaySound("hop");
+                break;
+            case FroggerGame.FgEvent.Score:
+                PlaySound("score");
+                break;
+        }
+    }
+
+    private void StartGame()
+    {
+        _game.Start();
+        PlaySound("start");
+        SyncHud();
+    }
+
+    private void PersistBestIfIncreased()
+    {
+        if (_game.Best <= _lastPersistedBest)
+        {
+            return;
+        }
+
+        _lastPersistedBest = _game.Best;
+        _ = PersistBestAsync();
+    }
+
+    private void SyncHud()
+    {
+        if (_hudScore == _game.Score && _hudLives == _game.Lives
+            && _hudLevel == _game.Level && _hudStatus == _game.Status)
+        {
+            return;
+        }
+
+        _hudScore = _game.Score;
+        _hudLives = _game.Lives;
+        _hudLevel = _game.Level;
+        _hudStatus = _game.Status;
+        StateHasChanged();
+    }
+
+    private void PlaySound(string kind)
+    {
+        IJSObjectReference? module = _module;
+        if (module is null)
+        {
+            return;
+        }
+
+        _ = InvokeSoundAsync(module, kind);
+    }
+
+    private static async Task InvokeSoundAsync(IJSObjectReference module, string kind)
+    {
+        try
+        {
+            await module.InvokeVoidAsync("playSound", kind);
+        }
+        catch (JSDisconnectedException)
+        {
+            // 页面已卸载，忽略。
+        }
+    }
+
+    private async Task PersistBestAsync()
+    {
+        IJSObjectReference? module = _module;
+        if (module is null)
+        {
+            return;
+        }
+
+        try
+        {
+            await module.InvokeVoidAsync("saveBest", _game.Best);
+        }
+        catch (JSDisconnectedException)
+        {
+            // 页面已卸载，忽略。
+        }
+    }
+
+    public async ValueTask DisposeAsync()
+    {
+        IJSObjectReference? module = _module;
+        _module = null;
+
+        if (module is not null)
+        {
+            try
+            {
+                await module.InvokeVoidAsync("dispose");
+                await module.DisposeAsync();
+            }
+            catch (JSDisconnectedException)
+            {
+                // 页面已卸载，忽略。
+            }
+        }
+
+        _selfReference?.Dispose();
+    }
+}

@@ -1,0 +1,110 @@
+.game {
+    width: min(100%, 480px);
+    gap: 12px;
+}
+
+.board {
+    position: relative;
+    flex: 0 0 auto;
+    width: min(100%, 440px);
+    aspect-ratio: 1 / 1;
+    max-height: 62vh;
+    border-radius: 16px;
+    border: 1px solid rgba(56, 189, 248, 0.24);
+    background: #050d1a;
+    box-shadow: 0 18px 60px rgba(2, 10, 22, 0.85), 0 0 42px rgba(56, 189, 248, 0.1) inset;
+    overflow: hidden;
+    touch-action: manipulation;
+}
+
+.board-canvas {
+    position: absolute;
+    inset: 0;
+    width: 100%;
+    height: 100%;
+    display: block;
+}
+
+.record {
+    color: #fbbf24;
+    font-weight: 600;
+    margin-left: 6px;
+    display: inline-block;
+}
+
+.pad {
+    display: flex;
+    flex-direction: column;
+    align-items: center;
+    gap: 8px;
+    width: 100%;
+}
+
+.palette {
+    display: flex;
+    gap: 8px;
+    justify-content: center;
+}
+
+.swatch {
+    width: 46px;
+    height: 46px;
+    border-radius: 12px;
+    border: 2px solid transparent;
+    font-family: inherit;
+    font-size: 13px;
+    font-weight: 700;
+    color: rgba(5, 13, 26, 0.75);
+    cursor: pointer;
+    transition: transform 0.12s ease, box-shadow 0.12s ease;
+}
+
+.swatch:hover:not(:disabled) {
+    transform: translateY(-2px);
+}
+
+.swatch:disabled {
+    opacity: 0.45;
+    cursor: default;
+}
+
+.swatch.is-current {
+    border-color: #e2f0f7;
+    opacity: 1;
+    box-shadow: 0 0 14px rgba(226, 240, 247, 0.35);
+}
+
+.swatch-0 { background: #22d3ee; box-shadow: 0 0 12px rgba(34, 211, 238, 0.4); }
+.swatch-1 { background: #fb7185; box-shadow: 0 0 12px rgba(251, 113, 133, 0.4); }
+.swatch-2 { background: #fbbf24; box-shadow: 0 0 12px rgba(251, 191, 36, 0.4); }
+.swatch-3 { background: #4ade80; box-shadow: 0 0 12px rgba(74, 222, 128, 0.4); }
+.swatch-4 { background: #a78bfa; box-shadow: 0 0 12px rgba(167, 139, 250, 0.4); }
+.swatch-5 { background: #38bdf8; box-shadow: 0 0 12px rgba(56, 189, 248, 0.4); }
+
+.pad-key {
+    height: 36px;
+    padding: 0 18px;
+    border-radius: 12px;
+    border: 1px solid rgba(56, 189, 248, 0.25);
+    background: rgba(7, 18, 32, 0.8);
+    color: var(--muted);
+    font-family: inherit;
+    font-size: 13px;
+    cursor: pointer;
+    transition: background 0.12s ease, color 0.12s ease;
+}
+
+.pad-key:hover:not(:disabled) {
+    background: rgba(56, 189, 248, 0.18);
+    color: #7dd3fc;
+}
+
+.pad-restart {
+    color: #fb7185;
+    border-color: rgba(251, 113, 133, 0.32);
+}
+
+.pad-restart:hover {
+    background: rgba(251, 113, 133, 0.16);
+    color: #fda4af;
+}

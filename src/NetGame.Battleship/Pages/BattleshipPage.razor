@@ -1,0 +1,315 @@
+@using NetGame.Battleship.Game
+@inject IJSRuntime JS
+@implements IAsyncDisposable
+
+<PageTitle>霓虹海战棋 · C# 11 + WebAssembly</PageTitle>
+
+<main class="game">
+    <GameHeader Title="霓虹海战棋" Stats="Stats" />
+
+    <section class="board">
+        <canvas class="board-canvas" @ref="_canvasRef"></canvas>
+
+        @if (_game.Phase == BattleshipGame.BsPhase.Over)
+        {
+            <GameOverlay Title="@(_game.PlayerWon ? "敌方舰队全灭" : "我方舰队覆灭")" IsOver="@(!_game.PlayerWon)" ButtonText="再来一局" OnAction="RestartGame">
+                得分 <strong>@_game.Score</strong> · 最佳 <strong>@_game.Best</strong>
+                @if (_game.IsNewBest)
+                {
+                    <span class="record">刷新纪录！</span>
+                }
+            </GameOverlay>
+        }
+    </section>
+
+    <footer class="game-footer">
+        <p class="hint">@HintText</p>
+        <div class="pad">
+            @if (_game.Phase == BattleshipGame.BsPhase.Placement)
+            {
+                <button type="button" class="pad-key" @onclick='() => SendCommand("rotate")'>旋转 (R)</button>
+                <button type="button" class="pad-key pad-roll" @onclick='() => SendCommand("random")'>随机布阵 (空格)</button>
+            }
+            <button type="button" class="pad-key pad-restart" @onclick="RestartGame">重新开始</button>
+        </div>
+    </footer>
+</main>
+
+@code {
+    private const int ViewCell = 36;
+    private const int ViewGap = 30;
+    private const int ViewTop = 34;
+    private const int ViewWidth = BattleshipGame.Size * ViewCell * 2 + ViewGap;
+    private const int ViewHeight = ViewTop + BattleshipGame.Size * ViewCell;
+
+    private IReadOnlyList<StatItem> Stats => new StatItem[]
+    {
+        new StatItem("击沉", $"{_game.EnemySunkCount}/{BattleshipGame.ShipLengths.Length}"),
+        new StatItem("开火", _game.PlayerShotCount),
+        new StatItem("最佳", _game.Best == 0 ? "—" : $"{_game.Best}")
+    };
+
+    private string HintText => _game.Phase switch
+    {
+        BattleshipGame.BsPhase.Placement =>
+            $"布阵 {_game.PlacedCount}/{BattleshipGame.ShipLengths.Length} · 当前船长 {_game.CurrentShipLength} · 点击左侧海域放置 · R 旋转 · 空格随机布阵",
+        BattleshipGame.BsPhase.Battle =>
+            "点击右侧敌方海域开火 · 击沉全部五艘战舰获胜 · 电脑会反击你的舰队",
+        _ => "对局结束 · 按空格或点击按钮再来一局"
+    };
+
+    private readonly BattleshipGame _game = new();
+
+    private ElementReference _canvasRef;
+    private IJSObjectReference? _module;
+    private DotNetObjectReference<BattleshipPage>? _selfReference;
+
+    private bool _initialized;
+    private int _lastPersistedBest;
+    private int _hoverIndex = -1;
+
+    private BattleshipGame.BsPhase _hudPhase = BattleshipGame.BsPhase.Placement;
+    private int _hudEnemySunk = -1;
+    private int _hudShots = -1;
+
+    protected override async Task OnAfterRenderAsync(bool firstRender)
+    {
+        if (!firstRender || _initialized)
+        {
+            return;
+        }
+
+        _initialized = true;
+        _selfReference = DotNetObjectReference.Create(this);
+
+        try
+        {
+            _module = await JS.InvokeAsync<IJSObjectReference>("import", "./js/battleship.js");
+            int saved = await _module.InvokeAsync<int>("loadBest");
+            _game.SetBest(saved);
+            _lastPersistedBest = saved;
+            await _module.InvokeVoidAsync("init", _canvasRef, _selfReference);
+        }
+        catch (JSException)
+        {
+            // 渲染脚本加载失败时保持界面可用。
+        }
+    }
+
+    [JSInvokable]
+    public object OnFrame(double timestamp)
+    {
+        PersistBestIfIncreased();
+
+        return new
+        {
+            phase = _game.Phase.ToString(),
+            playerView = _game.PlayerView(),
+            enemyView = _game.EnemyView(),
+            preview = _game.Phase == BattleshipGame.BsPhase.Placement ? _game.PreviewCells(_hoverIndex) : Array.Empty<int>(),
+            hover = _hoverIndex,
+            lastPlayerShot = _game.LastPlayerShot,
+            lastAiShot = _game.LastAiShot,
+            playerWon = _game.PlayerWon,
+            size = BattleshipGame.Size,
+            cell = ViewCell,
+            gap = ViewGap,
+            top = ViewTop,
+            fieldWidth = ViewWidth,
+            fieldHeight = ViewHeight
+        };
+    }
+
+    [JSInvokable]
+    public void OnCommand(string command)
+    {
+        if (command.StartsWith("hover:", StringComparison.Ordinal)
+            && int.TryParse(command.AsSpan(6), out int hover))
+        {
+            _hoverIndex = hover;
+            return;
+        }
+
+        switch (command)
+        {
+            case "rotate":
+                _game.Rotate();
+                PlaySound("rotate");
+                break;
+            case "random":
+                _game.Randomize();
+                PlaySound("start");
+                break;
+            case "restart":
+                RestartGame();
+                break;
+            case "start":
+                if (_game.Phase == BattleshipGame.BsPhase.Placement)
+                {
+                    _game.Randomize();
+                    PlaySound("start");
+                }
+                else if (_game.Phase == BattleshipGame.BsPhase.Over)
+                {
+                    RestartGame();
+                }
+                break;
+            default:
+                if (command.StartsWith("place:", StringComparison.Ordinal)
+                    && int.TryParse(command.AsSpan(6), out int placeIndex))
+                {
+                    bool wasPlacement = _game.Phase == BattleshipGame.BsPhase.Placement;
+                    if (_game.PlaceAt(placeIndex))
+                    {
+                        PlaySound("place");
+                        if (wasPlacement && _game.Phase == BattleshipGame.BsPhase.Battle)
+                        {
+                            PlaySound("start");
+                        }
+                    }
+                }
+                else if (command.StartsWith("fire:", StringComparison.Ordinal)
+                    && int.TryParse(command.AsSpan(5), out int fireIndex))
+                {
+                    HandleFire(fireIndex);
+                }
+                break;
+        }
+
+        SyncHud();
+        StateHasChanged();
+    }
+
+    private void HandleFire(int index)
+    {
+        _game.Fire(index);
+        switch (_game.LastEvent)
+        {
+            case BattleshipGame.BsEvent.Miss:
+                PlaySound("miss");
+                break;
+            case BattleshipGame.BsEvent.Hit:
+                PlaySound("hit");
+                break;
+            case BattleshipGame.BsEvent.Sunk:
+                PlaySound("sunk");
+                break;
+            case BattleshipGame.BsEvent.Win:
+                PlaySound("win");
+                break;
+            case BattleshipGame.BsEvent.Lose:
+                PlaySound("lose");
+                break;
+        }
+
+        if (_game.Phase == BattleshipGame.BsPhase.Battle)
+        {
+            switch (_game.AiLastEvent)
+            {
+                case BattleshipGame.BsEvent.Hit:
+                case BattleshipGame.BsEvent.Sunk:
+                    PlaySound("alarm");
+                    break;
+            }
+        }
+    }
+
+    private void SendCommand(string command)
+    {
+        OnCommand(command);
+    }
+
+    private void RestartGame()
+    {
+        _game.Restart();
+        _hoverIndex = -1;
+        PlaySound("rotate");
+        SyncHud();
+    }
+
+    private void PersistBestIfIncreased()
+    {
+        if (_game.Best <= _lastPersistedBest)
+        {
+            return;
+        }
+
+        _lastPersistedBest = _game.Best;
+        _ = PersistBestAsync();
+    }
+
+    private void SyncHud()
+    {
+        if (_hudPhase == _game.Phase && _hudEnemySunk == _game.EnemySunkCount && _hudShots == _game.PlayerShotCount)
+        {
+            return;
+        }
+
+        _hudPhase = _game.Phase;
+        _hudEnemySunk = _game.EnemySunkCount;
+        _hudShots = _game.PlayerShotCount;
+        StateHasChanged();
+    }
+
+    private void PlaySound(string kind)
+    {
+        IJSObjectReference? module = _module;
+        if (module is null)
+        {
+            return;
+        }
+
+        _ = InvokeSoundAsync(module, kind);
+    }
+
+    private static async Task InvokeSoundAsync(IJSObjectReference module, string kind)
+    {
+        try
+        {
+            await module.InvokeVoidAsync("playSound", kind);
+        }
+        catch (JSDisconnectedException)
+        {
+            // 页面已卸载，忽略。
+        }
+    }
+
+    private async Task PersistBestAsync()
+    {
+        IJSObjectReference? module = _module;
+        if (module is null)
+        {
+            return;
+        }
+
+        try
+        {
+            await module.InvokeVoidAsync("saveBest", _game.Best);
+        }
+        catch (JSDisconnectedException)
+        {
+            // 页面已卸载，忽略。
+        }
+    }
+
+    public async ValueTask DisposeAsync()
+    {
+        IJSObjectReference? module = _module;
+        _module = null;
+
+        if (module is not null)
+        {
+            try
+            {
+                await module.InvokeVoidAsync("dispose");
+                await module.DisposeAsync();
+            }
+            catch (JSDisconnectedException)
+            {
+                // 页面已卸载，忽略。
+            }
+        }
+
+        _selfReference?.Dispose();
+    }
+}

@@ -1,0 +1,258 @@
+@using NetGame.Flood.Game
+@inject IJSRuntime JS
+@implements IAsyncDisposable
+
+<PageTitle>霓虹色彩泛滥 · C# 11 + WebAssembly</PageTitle>
+
+<main class="game">
+    <GameHeader Title="霓虹色彩泛滥" Stats="Stats" />
+
+    <section class="board">
+        <canvas class="board-canvas" @ref="_canvasRef"></canvas>
+
+        @if (_game.Status == FloodGame.FlStatus.Ready)
+        {
+            <GameOverlay Title="准备染色" IsOver="false" ButtonText="开始游戏" OnAction="StartGame">
+                从左上角开始泛洪 · 选色让同色区域不断蔓延 · @FloodGame.MaxMoves 步内染满全盘
+            </GameOverlay>
+        }
+        else if (_game.Status == FloodGame.FlStatus.Over)
+        {
+            <GameOverlay Title="@(_game.Won ? "全盘染满！" : "步数用尽")" IsOver="@(!_game.Won)" ButtonText="再来一局" OnAction="StartGame">
+                得分 <strong>@_game.Score</strong> · 覆盖率 <strong>@_game.Coverage%</strong> · 最佳 <strong>@_game.Best</strong>
+                @if (_game.IsNewBest)
+                {
+                    <span class="record">刷新纪录！</span>
+                }
+            </GameOverlay>
+        }
+    </section>
+
+    <footer class="game-footer">
+        <p class="hint">点击色板或按 1–6 选色 · 同色区域从左上角蔓延 · Esc 重开</p>
+        <div class="pad">
+            <div class="palette">
+                @for (int i = 0; i < FloodGame.ColorCount; i++)
+                {
+                    int color = i;
+                    <button type="button"
+                            class="swatch swatch-@color @(color == _game.CurrentColor ? "is-current" : "")"
+                            disabled="@(_game.Status != FloodGame.FlStatus.Playing || color == _game.CurrentColor)"
+                            aria-label="@($"颜色 {color + 1}")"
+                            @onclick='() => SendCommand($"flood:{color}")'>
+                        @(color + 1)
+                    </button>
+                }
+            </div>
+            <button type="button" class="pad-key pad-restart" @onclick="StartGame">重新开始</button>
+        </div>
+    </footer>
+</main>
+
+@code {
+    private IReadOnlyList<StatItem> Stats => new StatItem[]
+    {
+        new StatItem("剩余步数", _game.MovesLeft),
+        new StatItem("覆盖率", $"{_game.Coverage}%"),
+        new StatItem("最佳", _game.Best == 0 ? "—" : $"{_game.Best}")
+    };
+
+    private readonly FloodGame _game = new();
+
+    private ElementReference _canvasRef;
+    private IJSObjectReference? _module;
+    private DotNetObjectReference<FloodPage>? _selfReference;
+
+    private bool _initialized;
+    private int _lastPersistedBest;
+
+    private FloodGame.FlStatus _hudStatus = FloodGame.FlStatus.Ready;
+    private int _hudMoves = -1;
+    private int _hudCoverage = -1;
+
+    protected override async Task OnAfterRenderAsync(bool firstRender)
+    {
+        if (!firstRender || _initialized)
+        {
+            return;
+        }
+
+        _initialized = true;
+        _selfReference = DotNetObjectReference.Create(this);
+
+        try
+        {
+            _module = await JS.InvokeAsync<IJSObjectReference>("import", "./js/flood.js");
+            int saved = await _module.InvokeAsync<int>("loadBest");
+            _game.SetBest(saved);
+            _lastPersistedBest = saved;
+            await _module.InvokeVoidAsync("init", _canvasRef, _selfReference);
+        }
+        catch (JSException)
+        {
+            // 渲染脚本加载失败时保持界面可用。
+        }
+    }
+
+    [JSInvokable]
+    public object OnFrame(double timestamp)
+    {
+        PersistBestIfIncreased();
+
+        var cells = new int[FloodGame.TotalCells];
+        for (int i = 0; i < FloodGame.TotalCells; i++)
+        {
+            cells[i] = _game.ColorAt(i);
+        }
+
+        return new
+        {
+            status = _game.Status.ToString(),
+            cells,
+            currentColor = _game.CurrentColor,
+            coverage = _game.Coverage,
+            movesLeft = _game.MovesLeft,
+            size = FloodGame.Size,
+            cell = FloodGame.Cell,
+            fieldWidth = FloodGame.FieldWidth,
+            fieldHeight = FloodGame.FieldHeight
+        };
+    }
+
+    [JSInvokable]
+    public void OnCommand(string command)
+    {
+        switch (command)
+        {
+            case "start":
+                if (_game.Status != FloodGame.FlStatus.Playing)
+                {
+                    StartGame();
+                }
+                break;
+            case "restart":
+                StartGame();
+                break;
+            default:
+                if (command.StartsWith("flood:", StringComparison.Ordinal)
+                    && int.TryParse(command.AsSpan(6), out int color))
+                {
+                    _game.Flood(color);
+                    switch (_game.LastEvent)
+                    {
+                        case FloodGame.FlEvent.Flood:
+                            PlaySound("flood");
+                            break;
+                        case FloodGame.FlEvent.Win:
+                            PlaySound("win");
+                            break;
+                        case FloodGame.FlEvent.Lose:
+                            PlaySound("lose");
+                            break;
+                    }
+                }
+                break;
+        }
+
+        SyncHud();
+        StateHasChanged();
+    }
+
+    private void SendCommand(string command)
+    {
+        OnCommand(command);
+    }
+
+    private void StartGame()
+    {
+        _game.Start();
+        PlaySound("start");
+        SyncHud();
+    }
+
+    private void PersistBestIfIncreased()
+    {
+        if (_game.Best <= _lastPersistedBest)
+        {
+            return;
+        }
+
+        _lastPersistedBest = _game.Best;
+        _ = PersistBestAsync();
+    }
+
+    private void SyncHud()
+    {
+        if (_hudStatus == _game.Status && _hudMoves == _game.Moves && _hudCoverage == _game.Coverage)
+        {
+            return;
+        }
+
+        _hudStatus = _game.Status;
+        _hudMoves = _game.Moves;
+        _hudCoverage = _game.Coverage;
+        StateHasChanged();
+    }
+
+    private void PlaySound(string kind)
+    {
+        IJSObjectReference? module = _module;
+        if (module is null)
+        {
+            return;
+        }
+
+        _ = InvokeSoundAsync(module, kind);
+    }
+
+    private static async Task InvokeSoundAsync(IJSObjectReference module, string kind)
+    {
+        try
+        {
+            await module.InvokeVoidAsync("playSound", kind);
+        }
+        catch (JSDisconnectedException)
+        {
+            // 页面已卸载，忽略。
+        }
+    }
+
+    private async Task PersistBestAsync()
+    {
+        IJSObjectReference? module = _module;
+        if (module is null)
+        {
+            return;
+        }
+
+        try
+        {
+            await module.InvokeVoidAsync("saveBest", _game.Best);
+        }
+        catch (JSDisconnectedException)
+        {
+            // 页面已卸载，忽略。
+        }
+    }
+
+    public async ValueTask DisposeAsync()
+    {
+        IJSObjectReference? module = _module;
+        _module = null;
+
+        if (module is not null)
+        {
+            try
+            {
+                await module.InvokeVoidAsync("dispose");
+                await module.DisposeAsync();
+            }
+            catch (JSDisconnectedException)
+            {
+                // 页面已卸载，忽略。
+            }
+        }
+
+        _selfReference?.Dispose();
+    }
+}

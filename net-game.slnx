@@ -67,5 +67,9 @@
     <Project Path="src/NetGame.ClawMachine/NetGame.ClawMachine.csproj" />
     <Project Path="src/NetGame.JumpJump/NetGame.JumpJump.csproj" />
     <Project Path="src/NetGame.Juggle/NetGame.Juggle.csproj" />
+    <Project Path="src/NetGame.Frogger/NetGame.Frogger.csproj" />
+    <Project Path="src/NetGame.Battleship/NetGame.Battleship.csproj" />
+    <Project Path="src/NetGame.Yahtzee/NetGame.Yahtzee.csproj" />
+    <Project Path="src/NetGame.Flood/NetGame.Flood.csproj" />
   </Folder>
 </Solution>
