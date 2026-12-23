@@ -1,0 +1,236 @@
+@using NetGame.CoinCatch.Game
+@inject IJSRuntime JS
+@implements IAsyncDisposable
+
+<PageTitle>霓虹接金币 · C# 11 + WebAssembly</PageTitle>
+
+<main class="game">
+    <GameHeader Title="霓虹接金币" Stats="Stats" />
+
+    <section class="board">
+        <canvas class="board-canvas" @ref="_canvasRef"></canvas>
+
+        @if (_game.Status == CoinCatchGame.CcStatus.Ready)
+        {
+            <GameOverlay Title="准备接金币" IsOver="false" ButtonText="开始游戏" OnAction="StartGame">
+                接住金币 +10 · 躲开炸弹 · 3 条命 · 越快分数越高
+            </GameOverlay>
+        }
+        else if (_game.Status == CoinCatchGame.CcStatus.Over)
+        {
+            <GameOverlay Title="游戏结束" IsOver="true" ButtonText="再来一局" OnAction="StartGame">
+                本局得分 <strong>@_game.Score</strong> · 最佳 <strong>@_game.Best</strong>
+                @if (_game.IsNewBest)
+                {
+                    <span class="record">刷新纪录！</span>
+                }
+            </GameOverlay>
+        }
+    </section>
+
+    <footer class="game-footer">
+        <p class="hint">← → 或 A D 移动篮子 · 也可鼠标/触屏拖动 · 空格开始 · Esc 重开</p>
+    </footer>
+</main>
+
+@code {
+    private IReadOnlyList<StatItem> Stats => new StatItem[]
+    {
+        new StatItem("得分", _game.Score),
+        new StatItem("生命", _game.Lives),
+        new StatItem("最佳", _game.Best == 0 ? "—" : $"{_game.Best}")
+    };
+
+    private readonly CoinCatchGame _game = new();
+
+    private ElementReference _canvasRef;
+    private IJSObjectReference? _module;
+    private DotNetObjectReference<CoinCatchPage>? _selfReference;
+
+    private bool _initialized;
+    private int _lastPersistedBest;
+    private double _lastTs;
+
+    private int _hudScore = -1;
+    private int _hudLives = -1;
+    private CoinCatchGame.CcStatus _hudStatus = CoinCatchGame.CcStatus.Ready;
+
+    protected override async Task OnAfterRenderAsync(bool firstRender)
+    {
+        if (!firstRender || _initialized)
+        {
+            return;
+        }
+
+        _initialized = true;
+        _selfReference = DotNetObjectReference.Create(this);
+
+        try
+        {
+            _module = await JS.InvokeAsync<IJSObjectReference>("import", "./js/coincatch.js");
+            int saved = await _module.InvokeAsync<int>("loadBest");
+            _game.SetBest(saved);
+            _lastPersistedBest = saved;
+            await _module.InvokeVoidAsync("init", _canvasRef, _selfReference);
+        }
+        catch (JSException)
+        {
+            // 渲染脚本加载失败时保持界面可用。
+        }
+    }
+
+    [JSInvokable]
+    public object OnFrame(double timestamp)
+    {
+        double dt = 0;
+        if (_lastTs > 0)
+        {
+            dt = Math.Min(0.05, (timestamp - _lastTs) / 1000.0);
+        }
+        _lastTs = timestamp;
+
+        _game.Update(dt);
+        SyncHud();
+        PersistBestIfIncreased();
+
+        return new
+        {
+            status = _game.Status.ToString(),
+            score = _game.Score,
+            lives = _game.Lives,
+            best = _game.Best,
+            isNewBest = _game.IsNewBest,
+            basketX = _game.BasketX,
+            fieldWidth = CoinCatchGame.FieldWidth,
+            fieldHeight = CoinCatchGame.FieldHeight,
+            basketY = CoinCatchGame.BasketY,
+            basketWidth = CoinCatchGame.BasketWidth,
+            basketHeight = CoinCatchGame.BasketHeight,
+            itemRadius = CoinCatchGame.ItemRadius,
+            items = _game.Items.Select(i => new { x = i.X, y = i.Y, bomb = i.Bomb })
+        };
+    }
+
+    [JSInvokable]
+    public void OnCommand(string command)
+    {
+        switch (command)
+        {
+            case "left":
+                _game.BasketDir = -1;
+                break;
+            case "right":
+                _game.BasketDir = 1;
+                break;
+            case "stop":
+                _game.BasketDir = 0;
+                break;
+            case "start":
+            case "restart":
+                StartGame();
+                break;
+            default:
+                if (command.StartsWith("mx:", StringComparison.Ordinal)
+                    && double.TryParse(command.AsSpan(3), out var rel))
+                {
+                    _game.SetBasketRelative(rel);
+                }
+                break;
+        }
+
+        StateHasChanged();
+    }
+
+    private void StartGame()
+    {
+        _game.Start();
+        PlaySound("start");
+        SyncHud();
+    }
+
+    private void PersistBestIfIncreased()
+    {
+        if (_game.Best <= _lastPersistedBest)
+        {
+            return;
+        }
+
+        _lastPersistedBest = _game.Best;
+        _ = PersistBestAsync();
+    }
+
+    private void SyncHud()
+    {
+        if (_hudScore == _game.Score && _hudLives == _game.Lives && _hudStatus == _game.Status)
+        {
+            return;
+        }
+
+        _hudScore = _game.Score;
+        _hudLives = _game.Lives;
+        _hudStatus = _game.Status;
+        StateHasChanged();
+    }
+
+    private void PlaySound(string kind)
+    {
+        IJSObjectReference? module = _module;
+        if (module is null)
+        {
+            return;
+        }
+
+        _ = InvokeSoundAsync(module, kind);
+    }
+
+    private static async Task InvokeSoundAsync(IJSObjectReference module, string kind)
+    {
+        try
+        {
+            await module.InvokeVoidAsync("playSound", kind);
+        }
+        catch (JSDisconnectedException)
+        {
+            // 页面已卸载，忽略。
+        }
+    }
+
+    private async Task PersistBestAsync()
+    {
+        IJSObjectReference? module = _module;
+        if (module is null)
+        {
+            return;
+        }
+
+        try
+        {
+            await module.InvokeVoidAsync("saveBest", _game.Best);
+        }
+        catch (JSDisconnectedException)
+        {
+            // 页面已卸载，忽略。
+        }
+    }
+
+    public async ValueTask DisposeAsync()
+    {
+        IJSObjectReference? module = _module;
+        _module = null;
+
+        if (module is not null)
+        {
+            try
+            {
+                await module.InvokeVoidAsync("dispose");
+                await module.DisposeAsync();
+            }
+            catch (JSDisconnectedException)
+            {
+                // 页面已卸载，忽略。
+            }
+        }
+
+        _selfReference?.Dispose();
+    }
+}

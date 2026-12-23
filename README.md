@@ -1,6 +1,6 @@
 # 霓虹游戏桌面 · C# 11 + WebAssembly
 
-六十个**互相独立**的 Blazor WebAssembly 应用：一个仿手机桌面的启动器，加上五十九款各自可单独运行、单独部署的游戏。
+六十一个**互相独立**的 Blazor WebAssembly 应用：一个仿手机桌面的启动器，加上六十款各自可单独运行、单独部署的游戏。
 
 | 项目 | 开发端口 | 作用 |
 | --- | --- | --- |
@@ -64,21 +64,22 @@
 | `src/NetGame.Dodge` | 5258 | 霓虹躲避方块（自带规则引擎、渲染脚本、样式，左右移动躲下落方块，存活计分挑战） |
 | `src/NetGame.Basketball` | 5259 | 霓虹投篮（自带规则引擎、渲染脚本、样式，充能松手抛物线进球，20 出手命中计分） |
 | `src/NetGame.SnakesLadders` | 5260 | 霓虹蛇棋（自带规则引擎、渲染脚本、样式，掷骰走格梯子上蛇下，与电脑竞速到 100） |
+| `src/NetGame.CoinCatch` | 5261 | 霓虹接金币（自带规则引擎、渲染脚本、样式，移动篮子接金币躲炸弹，3 命计分挑战） |
 | `src/NetGame.Shared` | — | 共享外壳：主题 CSS、顶部栏/浮层组件、存档与音效 JS 工具 |
 
-所有游戏规则都用 **C# 11** 编写并编译成 WebAssembly 在浏览器里跑，画面通过 Blazor JS 互操作绘制到 Canvas。五十九个引擎都不引用任何浏览器 API，可以脱离 WASM 在普通 .NET 里运行与测试。
+所有游戏规则都用 **C# 11** 编写并编译成 WebAssembly 在浏览器里跑，画面通过 Blazor JS 互操作绘制到 Canvas。六十个引擎都不引用任何浏览器 API，可以脱离 WASM 在普通 .NET 里运行与测试。
 
 ## 解耦说明
 
 - **共享外壳，不共享规则**：`NetGame.Shared` 是 Razor 类库，只提供主题样式、`GameHeader`/`GameOverlay` 组件和公共 JS（编号存档、滑音音效）。它不包含任何游戏逻辑，游戏项目引用它只为了少写重复的壳。
-- **游戏之间互不引用**：五十九款游戏彼此没有 ProjectReference，各自拥有 `csproj`、`Program.cs`、`index.html`、`wwwroot`、`Game/` 与独立的渲染脚本，删掉任意一个不影响其余项目。
+- **游戏之间互不引用**：六十款游戏彼此没有 ProjectReference，各自拥有 `csproj`、`Program.cs`、`index.html`、`wwwroot`、`Game/` 与独立的渲染脚本，删掉任意一个不影响其余项目。
 - **规则内聚**：每个游戏的引擎放在自己的 `Game/` 目录里，零浏览器依赖，可以脱离 WASM 在普通 .NET 里做断言测试。
 - **桌面数据驱动**：游戏清单集中在 `GameCatalog.cs`（名称、标签、端口、图标键），图标由 `AppIcon` 组件按 key 渲染；新增游戏只改清单一行并加一个图标分支。
 - **仍可独立发布**：共享库随项目一起编译，每个游戏依然能单独 `dotnet publish` 成静态站点。
 
 ## 快速开始
 
-六十个终端分别启动（也可用 `.run/` 里的六十个运行配置，JetBrains 系 IDE 会直接列出来）：
+六十一个终端分别启动（也可用 `.run/` 里的六十一个运行配置，JetBrains 系 IDE 会直接列出来）：
 
 ```powershell
 dotnet run --project src/NetGame.Desktop   # http://localhost:5200
@@ -141,6 +142,7 @@ dotnet run --project src/NetGame.Slots     # http://localhost:5257
 dotnet run --project src/NetGame.Dodge     # http://localhost:5258
 dotnet run --project src/NetGame.Basketball # http://localhost:5259
 dotnet run --project src/NetGame.SnakesLadders # http://localhost:5260
+dotnet run --project src/NetGame.CoinCatch # http://localhost:5261
 ```
 
 单独只想玩某一款时，直接开对应端口即可，不依赖桌面应用。

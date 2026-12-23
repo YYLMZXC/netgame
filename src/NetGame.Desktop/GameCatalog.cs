@@ -70,5 +70,6 @@ public static class GameCatalog
         new("霓虹躲避方块", "Dodge", 5258, "dodge"),
         new("霓虹投篮", "Basketball", 5259, "basketball"),
         new("霓虹蛇棋", "SnakesLadders", 5260, "snakes"),
+        new("霓虹接金币", "CoinCatch", 5261, "coin"),
     };
 }
