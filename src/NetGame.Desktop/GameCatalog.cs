@@ -75,5 +75,6 @@ public static class GameCatalog
         new("霓虹打靶场", "ShootingGallery", 5263, "shoot"),
         new("霓虹抓娃娃机", "ClawMachine", 5264, "claw"),
         new("霓虹跳一跳", "JumpJump", 5265, "hop"),
+        new("霓虹颠球", "Juggle", 5266, "juggle"),
     };
 }
