@@ -1,0 +1,242 @@
+@using NetGame.ClawMachine.Game
+@inject IJSRuntime JS
+@implements IAsyncDisposable
+
+<PageTitle>霓虹抓娃娃机 · C# 11 + WebAssembly</PageTitle>
+
+<main class="game">
+    <GameHeader Title="霓虹抓娃娃机" Stats="Stats" />
+
+    <section class="board">
+        <canvas class="board-canvas" @ref="_canvasRef"></canvas>
+
+        @if (!string.IsNullOrEmpty(_game.LastMessage) && _game.Status == ClawMachineGame.CmStatus.Playing)
+        {
+            <div class="message">@_game.LastMessage</div>
+        }
+
+        @if (_game.Status == ClawMachineGame.CmStatus.Ready)
+        {
+            <GameOverlay Title="准备抓娃娃" IsOver="false" ButtonText="开始游戏" OnAction="StartGame">
+                爪子来回移动 · 看准时机按「抓取」下爪 · 5 次机会 · 抓到越大奖分越高
+            </GameOverlay>
+        }
+        else if (_game.Status == ClawMachineGame.CmStatus.Over)
+        {
+            <GameOverlay Title="机会用完" IsOver="true" ButtonText="再来一局" OnAction="StartGame">
+                本局得分 <strong>@_game.Score</strong> · 最佳 <strong>@_game.Best</strong>
+                @if (_game.IsNewBest)
+                {
+                    <span class="record">刷新纪录！</span>
+                }
+            </GameOverlay>
+        }
+    </section>
+
+    <footer class="game-footer">
+        <p class="hint">空格 / 点击「抓取」下爪 · 时机决定命中 · Esc 重开</p>
+        <div class="pad">
+            <button type="button" class="pad-key pad-drop" disabled="@(_game.Status != ClawMachineGame.CmStatus.Playing || _game.Phase != ClawMachineGame.CmPhase.Sweeping)" @onclick="Drop">抓取 (DROP)</button>
+            <button type="button" class="pad-key pad-restart" @onclick="StartGame">重新开始</button>
+        </div>
+    </footer>
+</main>
+
+@code {
+    private IReadOnlyList<StatItem> Stats => new StatItem[]
+    {
+        new StatItem("得分", _game.Score),
+        new StatItem("剩余", _game.TriesLeft),
+        new StatItem("最佳", _game.Best == 0 ? "—" : $"{_game.Best}")
+    };
+
+    private readonly ClawMachineGame _game = new();
+
+    private ElementReference _canvasRef;
+    private IJSObjectReference? _module;
+    private DotNetObjectReference<ClawMachinePage>? _selfReference;
+
+    private bool _initialized;
+    private int _lastPersistedBest;
+    private double _lastTs;
+
+    private int _hudScore = -1;
+    private int _hudTries = -1;
+    private ClawMachineGame.CmStatus _hudStatus = ClawMachineGame.CmStatus.Ready;
+
+    protected override async Task OnAfterRenderAsync(bool firstRender)
+    {
+        if (!firstRender || _initialized)
+        {
+            return;
+        }
+
+        _initialized = true;
+        _selfReference = DotNetObjectReference.Create(this);
+
+        try
+        {
+            _module = await JS.InvokeAsync<IJSObjectReference>("import", "./js/clawmachine.js");
+            int saved = await _module.InvokeAsync<int>("loadBest");
+            _game.SetBest(saved);
+            _lastPersistedBest = saved;
+            await _module.InvokeVoidAsync("init", _canvasRef, _selfReference);
+        }
+        catch (JSException)
+        {
+            // 渲染脚本加载失败时保持界面可用。
+        }
+    }
+
+    [JSInvokable]
+    public object OnFrame(double timestamp)
+    {
+        double dt = 0;
+        if (_lastTs > 0)
+        {
+            dt = Math.Min(0.05, (timestamp - _lastTs) / 1000.0);
+        }
+        _lastTs = timestamp;
+
+        _game.Update(dt);
+        SyncHud();
+        PersistBestIfIncreased();
+
+        return new
+        {
+            status = _game.Status.ToString(),
+            phase = _game.Phase.ToString(),
+            clawX = _game.ClawX,
+            clawY = _game.ClawY,
+            triesLeft = _game.TriesLeft,
+            score = _game.Score,
+            best = _game.Best,
+            isNewBest = _game.IsNewBest,
+            lastMessage = _game.LastMessage,
+            fieldWidth = ClawMachineGame.FieldWidth,
+            fieldHeight = ClawMachineGame.FieldHeight,
+            prizeY = ClawMachineGame.PrizeY,
+            topY = ClawMachineGame.TopY,
+            prizes = _game.Prizes.Select(p => new { id = p.Id, x = p.X, width = p.Width, points = p.Points, grabbed = p.Grabbed })
+        };
+    }
+
+    [JSInvokable]
+    public void OnCommand(string command)
+    {
+        switch (command)
+        {
+            case "drop":
+                Drop();
+                break;
+            case "start":
+            case "restart":
+                StartGame();
+                break;
+        }
+
+        StateHasChanged();
+    }
+
+    private void Drop()
+    {
+        if (_game.Drop())
+        {
+            PlaySound("drop");
+        }
+        SyncHud();
+    }
+
+    private void StartGame()
+    {
+        _game.Start();
+        PlaySound("start");
+        SyncHud();
+    }
+
+    private void PersistBestIfIncreased()
+    {
+        if (_game.Best <= _lastPersistedBest)
+        {
+            return;
+        }
+
+        _lastPersistedBest = _game.Best;
+        _ = PersistBestAsync();
+    }
+
+    private void SyncHud()
+    {
+        if (_hudScore == _game.Score && _hudTries == _game.TriesLeft && _hudStatus == _game.Status)
+        {
+            return;
+        }
+
+        _hudScore = _game.Score;
+        _hudTries = _game.TriesLeft;
+        _hudStatus = _game.Status;
+        StateHasChanged();
+    }
+
+    private void PlaySound(string kind)
+    {
+        IJSObjectReference? module = _module;
+        if (module is null)
+        {
+            return;
+        }
+
+        _ = InvokeSoundAsync(module, kind);
+    }
+
+    private static async Task InvokeSoundAsync(IJSObjectReference module, string kind)
+    {
+        try
+        {
+            await module.InvokeVoidAsync("playSound", kind);
+        }
+        catch (JSDisconnectedException)
+        {
+            // 页面已卸载，忽略。
+        }
+    }
+
+    private async Task PersistBestAsync()
+    {
+        IJSObjectReference? module = _module;
+        if (module is null)
+        {
+            return;
+        }
+
+        try
+        {
+            await module.InvokeVoidAsync("saveBest", _game.Best);
+        }
+        catch (JSDisconnectedException)
+        {
+            // 页面已卸载，忽略。
+        }
+    }
+
+    public async ValueTask DisposeAsync()
+    {
+        IJSObjectReference? module = _module;
+        _module = null;
+
+        if (module is not null)
+        {
+            try
+            {
+                await module.InvokeVoidAsync("dispose");
+                await module.DisposeAsync();
+            }
+            catch (JSDisconnectedException)
+            {
+                // 页面已卸载，忽略。
+            }
+        }
+
+        _selfReference?.Dispose();
+    }
+}
