@@ -250,7 +250,7 @@ public sealed class NeonBeatGame
         }
 
         Status = NeonBeatStatus.Over;
-        if (Best == 0 || Score > Best)
+        if (Score > Best)
         {
             Best = Score;
             IsNewBest = true;

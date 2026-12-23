@@ -83,6 +83,10 @@ var beatGood = new NeonBeatGame(8);
 beatGood.Start();
 AdvanceTo(beatGood, beatGood.Notes[0].HitTime + 0.14f);
 Check(beatGood.Tap(beatGood.Notes[0].Lane) == BeatJudge.Good && beatGood.GoodCount == 1 && beatGood.Combo == 1, "不错判定窗口");
+var beatZero = new NeonBeatGame(99);
+beatZero.Start();
+while (beatZero.Status == NeonBeatStatus.Playing) beatZero.Update(0.05f);
+Check(beatZero.Status == NeonBeatStatus.Over && beatZero.Score == 0 && beatZero.Best == 0 && !beatZero.IsNewBest, "零分不刷新纪录");
 
 // ---------- 霓虹激光 ----------
 var laser = new LaserMazeGame();
