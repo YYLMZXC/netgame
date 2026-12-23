@@ -67,5 +67,6 @@ public static class GameCatalog
         new("霓虹吊死鬼", "Hangman", 5255, "hangman"),
         new("霓虹找单词", "WordSearch", 5256, "wordsearch"),
         new("霓虹老虎机", "Slots", 5257, "slots"),
+        new("霓虹躲避方块", "Dodge", 5258, "dodge"),
     };
 }

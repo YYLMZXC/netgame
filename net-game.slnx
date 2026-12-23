@@ -58,5 +58,6 @@
     <Project Path="src/NetGame.Hangman/NetGame.Hangman.csproj" />
     <Project Path="src/NetGame.WordSearch/NetGame.WordSearch.csproj" />
     <Project Path="src/NetGame.Slots/NetGame.Slots.csproj" />
+    <Project Path="src/NetGame.Dodge/NetGame.Dodge.csproj" />
   </Folder>
 </Solution>
