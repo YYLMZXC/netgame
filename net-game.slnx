@@ -55,5 +55,6 @@
     <Project Path="src/NetGame.PopStar/NetGame.PopStar.csproj" />
     <Project Path="src/NetGame.Helicopter/NetGame.Helicopter.csproj" />
     <Project Path="src/NetGame.PianoTiles/NetGame.PianoTiles.csproj" />
+    <Project Path="src/NetGame.Hangman/NetGame.Hangman.csproj" />
   </Folder>
 </Solution>

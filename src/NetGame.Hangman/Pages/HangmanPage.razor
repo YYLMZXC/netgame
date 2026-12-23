@@ -1,0 +1,268 @@
+@using NetGame.Hangman.Game
+@inject IJSRuntime JS
+@implements IAsyncDisposable
+
+<PageTitle>霓虹吊死鬼 · C# 11 + WebAssembly</PageTitle>
+
+<main class="game">
+    <GameHeader Title="霓虹吊死鬼" Stats="Stats" />
+
+    <section class="board">
+        <canvas class="board-canvas" @ref="_canvasRef"></canvas>
+
+        @if (_game.Status == HangmanStatus.Ready)
+        {
+            <GameOverlay Title="霓虹吊死鬼" ButtonText="开始" OnAction="StartGame">
+                猜字母拼出隐藏单词 · 猜错 6 次就失败 · 也可用键盘直接输入字母 · Esc 重新开始
+            </GameOverlay>
+        }
+        else if (_game.Status == HangmanStatus.Won)
+        {
+            <GameOverlay Title="答对了" ButtonText="下一词" OnAction="NextWord">
+                <strong>@_game.Word</strong> · 累计得分 <strong>@_game.Score</strong> · 最佳 <strong>@FormatBest</strong>
+                @if (_game.IsNewBest)
+                {
+                    <span class="record">刷新纪录！</span>
+                }
+            </GameOverlay>
+        }
+        else if (_game.Status == HangmanStatus.Lost)
+        {
+            <GameOverlay Title="失败了" IsOver="true" ButtonText="重新开始" OnAction="StartGame">
+                答案是 <strong>@_game.Word</strong> · 得分 <strong>@_game.Score</strong> · 最佳 <strong>@FormatBest</strong>
+                @if (_game.IsNewBest)
+                {
+                    <span class="record">刷新纪录！</span>
+                }
+            </GameOverlay>
+        }
+    </section>
+
+    <section class="word-area">
+        <span class="chip">类别：@_game.Category</span>
+        <div class="revealed" aria-label="单词">
+            @foreach (char ch in _game.Revealed())
+            {
+                <span class="letter @(ch == '_' ? "is-empty" : "")">@(ch == '_' ? " " : ch.ToString())</span>
+            }
+        </div>
+        <div class="wrong-row">
+            @if (_game.WrongLetters.Count > 0)
+            {
+                <span class="wrong-label">猜错：</span>
+                foreach (char ch in _game.WrongLetters)
+                {
+                    <span class="wrong-letter">@ch</span>
+                }
+            }
+        </div>
+    </section>
+
+    <section class="keyboard">
+        @foreach (char letter in Alphabet)
+        {
+            bool tried = _game.HasTried(letter);
+            bool correct = tried && _game.Word.Contains(letter);
+            bool wrong = tried && !_game.Word.Contains(letter);
+            <button type="button"
+                    class="key @(correct ? "key-correct" : "") @(wrong ? "key-wrong" : "")"
+                    disabled="@(tried || _game.Status != HangmanStatus.Playing)"
+                    @onclick="() => Guess(letter)">
+                @letter
+            </button>
+        }
+    </section>
+
+    <footer class="game-footer">
+        <p class="hint">点击字母或直接按键盘输入 · 6 次猜错即失败 · 连对累计得分 · Esc 重新开始</p>
+        <div class="pad">
+            <button type="button" class="pad-key pad-restart" @onclick="StartGame">重新开始</button>
+        </div>
+    </footer>
+</main>
+
+@code {
+    private const string Alphabet = "ABCDEFGHIJKLMNOPQRSTUVWXYZ";
+
+    private IReadOnlyList<StatItem> Stats => new StatItem[]
+    {
+        new StatItem("得分", _game.Score),
+        new StatItem("命", _game.LivesLeft),
+        new StatItem("最佳", FormatBest)
+    };
+
+    private string FormatBest => _game.BestScore == 0 ? "—" : $"{_game.BestScore}";
+
+    private readonly HangmanGame _game = new();
+
+    private ElementReference _canvasRef;
+    private IJSObjectReference? _module;
+    private DotNetObjectReference<HangmanPage>? _selfReference;
+
+    private bool _initialized;
+    private int _lastPersistedBest;
+
+    protected override async Task OnAfterRenderAsync(bool firstRender)
+    {
+        if (!firstRender || _initialized)
+        {
+            return;
+        }
+
+        _initialized = true;
+        _selfReference = DotNetObjectReference.Create(this);
+
+        try
+        {
+            _module = await JS.InvokeAsync<IJSObjectReference>("import", "./js/hangman.js");
+            int saved = await _module.InvokeAsync<int>("loadBest");
+            _game.SetBest(saved);
+            _lastPersistedBest = saved;
+            await _module.InvokeVoidAsync("init", _canvasRef, _selfReference);
+        }
+        catch (JSException)
+        {
+            // 渲染脚本加载失败时保持界面可用。
+        }
+    }
+
+    [JSInvokable]
+    public object OnFrame()
+    {
+        PersistBestIfIncreased();
+        return new
+        {
+            status = _game.Status.ToString().ToLowerInvariant(),
+            wrongCount = _game.WrongCount,
+            lives = _game.LivesLeft
+        };
+    }
+
+    [JSInvokable]
+    public void OnCommand(string command)
+    {
+        if (command.StartsWith("guess:", StringComparison.Ordinal))
+        {
+            char letter = command[^1];
+            Guess(letter);
+            return;
+        }
+
+        switch (command)
+        {
+            case "next":
+                NextWord();
+                break;
+            case "start":
+            case "restart":
+                StartGame();
+                break;
+        }
+
+        StateHasChanged();
+    }
+
+    private void Guess(char letter)
+    {
+        if (_game.Status != HangmanStatus.Playing)
+        {
+            return;
+        }
+
+        bool before = _game.HasTried(letter);
+        int hits = _game.Guess(letter);
+        if (!before)
+        {
+            PlaySound(hits > 0 ? "hit" : "miss");
+        }
+
+        PersistBestIfIncreased();
+        StateHasChanged();
+    }
+
+    private void StartGame()
+    {
+        _game.Start();
+        PlaySound("start");
+        PersistBestIfIncreased();
+    }
+
+    private void NextWord()
+    {
+        _game.NextWord();
+        PlaySound("next");
+    }
+
+    private void PersistBestIfIncreased()
+    {
+        if (_game.BestScore <= _lastPersistedBest)
+        {
+            return;
+        }
+
+        _lastPersistedBest = _game.BestScore;
+        _ = PersistBestAsync();
+    }
+
+    private void PlaySound(string kind)
+    {
+        IJSObjectReference? module = _module;
+        if (module is null)
+        {
+            return;
+        }
+
+        _ = InvokeSoundAsync(module, kind);
+    }
+
+    private static async Task InvokeSoundAsync(IJSObjectReference module, string kind)
+    {
+        try
+        {
+            await module.InvokeVoidAsync("playSound", kind);
+        }
+        catch (JSDisconnectedException)
+        {
+            // 页面已卸载，忽略。
+        }
+    }
+
+    private async Task PersistBestAsync()
+    {
+        IJSObjectReference? module = _module;
+        if (module is null)
+        {
+            return;
+        }
+
+        try
+        {
+            await module.InvokeVoidAsync("saveBest", _game.BestScore);
+        }
+        catch (JSDisconnectedException)
+        {
+            // 页面已卸载，忽略。
+        }
+    }
+
+    public async ValueTask DisposeAsync()
+    {
+        IJSObjectReference? module = _module;
+        _module = null;
+
+        if (module is not null)
+        {
+            try
+            {
+                await module.InvokeVoidAsync("dispose");
+                await module.DisposeAsync();
+            }
+            catch (JSDisconnectedException)
+            {
+                // 页面已卸载，忽略。
+            }
+        }
+
+        _selfReference?.Dispose();
+    }
+}
